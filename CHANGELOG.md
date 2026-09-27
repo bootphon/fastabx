@@ -32,6 +32,19 @@ Releases up to and including 0.8.0 predate this file and are documented at
   label columns of any name. The features are stored row-major.
 - `pool_dataset` pools the items by batches of equal length, with bit-identical results, and raises
   `InvalidFeatureDtypeError` on integer features instead of a torch `RuntimeError`.
+- `Subsampler` raises `ValueError` for a size below 2 (previously `TypeError`), `InputTypeError` for a non-integer
+  size, and accepts NumPy integers.
+- `abx_on_cell` accepts the name of a built-in alignment (`alignment="dtw"`, the default), like `Score`.
+- The `Dataset.from_*` constructors return an instance of the class they are called on. `PooledDataset` is only
+  built by `pool_dataset`: its inherited constructors raise `TypeError` instead of returning a plain `Dataset`.
+- Unknown distance and pooling names raise a `ValueError` that lists the valid names.
+
+### Fixed
+
+- `extension` must contain a dot: `"pt"` used to also match files such as `script`. Directories whose name ends
+  with the extension are no longer taken for feature files.
+- `Dataset.from_item_and_units` also strips Windows-style directories from the audio paths, and its duplicate
+  identifiers error lists the duplicates. Its matching on base names is documented.
 
 ## 0.10.0
 

@@ -90,8 +90,8 @@ describes what fastabx expects from that file.
     together. Otherwise, the corpus is too small for the conditions asked for.
 
 [`InputTypeError`][fastabx.InputTypeError]
-:   A condition is not a string, or a [`Subsampler`][fastabx.Subsampler] got a non-integer `seed`. The subsampler
-    also rejects sizes below 2: a cell needs at least two items to compare.
+:   A condition is not a string, or a [`Subsampler`][fastabx.Subsampler] got a non-integer size or `seed`. The
+    subsampler also rejects sizes below 2 with a `ValueError`: a cell needs at least two items to compare.
 
 [`PrecomputedCellsError`][fastabx.PrecomputedCellsError]
 :   From [`Task.from_cells`][fastabx.Task.from_cells]. The message says which rule was broken: a missing column among
