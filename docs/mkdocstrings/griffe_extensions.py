@@ -44,6 +44,9 @@ class SphinxToMarkdown(griffe.Extension):
                 text = ROLE.sub(role, obj.docstring.value)
                 obj.docstring.value = DIRECTIVE.sub(r"\g<indent>!!! \g<kind>", text)
 
+        # Show the ``_UNSET`` sentinel default of ``max_x_across`` as ``None``.
+        pkg["zerospeech.zerospeech_abx"].parameters["max_x_across"].default = "None"
+
 
 def _walk(obj: griffe.Object) -> list[griffe.Object]:
     """All the objects defined in ``obj``, recursively, aliases excluded."""
