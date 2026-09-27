@@ -38,9 +38,19 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - The `Dataset.from_*` constructors return an instance of the class they are called on. `PooledDataset` is only
   built by `pool_dataset`: its inherited constructors raise `TypeError` instead of returning a plain `Dataset`.
 - Unknown distance and pooling names raise a `ValueError` that lists the valid names.
+- `Dataset.from_dataframe` reads every label column of a CSV file as a string, like the item files, so distinct
+  labels such as speakers `01` and `1` are no longer merged. It raises `TypeError` for an unsupported `source`.
+- `Task` raises `InputTypeError` when `by` or `across` is a single string instead of a list.
+- The default `feature_maker` and `time_maker` load each file with `torch.load(path, map_location="cpu")`, so
+  features saved from a GPU load on a CPU-only machine. They are now `None` in the signatures.
 
 ### Fixed
 
+- An item file whose onsets (or offsets) are all zero no longer crashes while its times are parsed as decimals.
+- Times written in scientific notation (`5e-05`) are rejected with an `InvalidItemFileError`: the decimal
+  parser silently read them as 0.
+- An exception raised inside a user's `feature_maker` or `time_maker`, including a `KeyError`, now propagates
+  as is instead of being reported as missing feature files.
 - `extension` must contain a dot: `"pt"` used to also match files such as `script`. Directories whose name ends
   with the extension are no longer taken for feature files.
 - `Dataset.from_item_and_units` also strips Windows-style directories from the audio paths, and its duplicate
