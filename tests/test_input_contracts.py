@@ -385,7 +385,7 @@ def test_timestamps_must_be_sorted(device: torch.device) -> None:
 
 
 @pytest.mark.parametrize("seed", range(5))
-def test_timestamp_search_matches_a_mask_over_every_frame(seed: int) -> None:
+def test_timestamp_search_matches_a_mask_over_every_frame(seed: int, device: torch.device) -> None:
     """Each item gets exactly the frames with onset <= time <= offset, including repeated and boundary times."""
     rng = np.random.default_rng(seed)
     times = torch.tensor(np.sort(rng.choice(np.arange(0, 3, 0.1).round(1), size=40)), dtype=torch.float64)
@@ -407,13 +407,13 @@ def test_timestamp_search_matches_a_mask_over_every_frame(seed: int) -> None:
         "file",
         "start",
         "stop",
-        torch.device("cpu"),
+        device,
         progress=False,
     )
     for i, (lo, hi) in enumerate(bounds):
         start, end = indices[i]
         expected = features[(times >= float(f"{lo:.1f}")) & (times <= float(f"{hi:.1f}"))]
-        assert torch.equal(data[start:end], expected)
+        assert torch.equal(data[start:end].cpu(), expected)
 
 
 def test_feature_files_with_different_dtypes_need_an_explicit_dtype(device: torch.device) -> None:
@@ -425,3 +425,60 @@ def test_feature_files_with_different_dtypes_need_an_explicit_dtype(device: torc
         files, labels, 50, lambda x: x, "#file", "onset", "offset", device, dtype=torch.float64, progress=False
     )
     assert data.dtype == torch.float64
+
+
+def _load_frames(
+    loader: str,
+    files: dict[str, torch.Tensor],
+    bounds: list[tuple[str, int, int]],
+    *,
+    device: torch.device,
+    dtype: torch.dtype | None = None,
+) -> tuple[dict[int, tuple[int, int]], torch.Tensor]:
+    """Load the ``[start, end[`` frames of each ``(file, start, end)`` item at 50 Hz, with either loader.
+
+    The times have two decimals, the scale to which the timestamps ``(frame + 0.5) / 50`` are rounded.
+    """
+    labels = pl.DataFrame(
+        {
+            "#file": [f for f, _, _ in bounds],
+            "onset": [(Decimal(start) / 50).quantize(Decimal("0.01")) for _, start, _ in bounds],
+            "offset": [(Decimal(end) / 50).quantize(Decimal("0.01")) for _, _, end in bounds],
+        }
+    )
+    args = ("#file", "onset", "offset", device)
+    if loader == "item":
+        return load_data_from_item(files, labels, 50, lambda x: x, *args, dtype=dtype, progress=False)
+    times = {f: (torch.arange(len(x), dtype=torch.float64) + 0.5) / 50 for f, x in files.items()}
+    return load_data_from_item_with_times(
+        files, times, labels, lambda x: x, lambda x: x, *args, dtype=dtype, progress=False
+    )
+
+
+@pytest.mark.parametrize("loader", ["item", "times"])
+def test_items_covering_part_of_their_files_are_loaded_exactly(loader: str, device: torch.device) -> None:
+    files = {"f1": torch.randn(100, 4), "f2": torch.randn(80, 4)}
+    # Interleaved files, unsorted and overlapping items, and frames outside every item.
+    bounds = [("f2", 50, 60), ("f1", 70, 75), ("f1", 10, 20), ("f2", 0, 5), ("f1", 15, 30), ("f1", 99, 100)]
+    indices, data = _load_frames(loader, files, bounds, device=device)
+    assert data.size(0) == sum(end - start for _, start, end in bounds)
+    for i, (fileid, start, end) in enumerate(bounds):
+        left, right = indices[i]
+        assert torch.equal(data[left:right].cpu(), files[fileid][start:end])
+
+
+@pytest.mark.parametrize("loader", ["item", "times"])
+def test_narrowing_overflow_inside_an_item_raises(loader: str, device: torch.device) -> None:
+    features = torch.zeros(100, 2, dtype=torch.float64)
+    features[42, 1] = 1e10  # Finite in float64, infinite in float16.
+    with pytest.raises(NonFiniteError, match="f1"):
+        _load_frames(loader, {"f1": features}, [("f1", 0, 10), ("f1", 40, 50)], dtype=torch.float16, device=device)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("loader", ["item", "times"])
+def test_feature_maker_returning_cuda_tensors_loads_to_cpu(loader: str) -> None:
+    features = torch.randn(100, 4)
+    _, data = _load_frames(loader, {"f1": features.cuda()}, [("f1", 10, 20)], device=torch.device("cpu"))
+    assert data.device == torch.device("cpu")
+    assert torch.equal(data, features[10:20])

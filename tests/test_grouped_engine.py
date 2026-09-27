@@ -400,7 +400,7 @@ def test_scoring_is_invariant_to_memory_bounds(
         assert any(size is not None and size > 0 for size in expected[1])
 
 
-def test_groups_of_different_lengths_gathered_together_match_per_cell() -> None:
+def test_groups_of_different_lengths_gathered_together_match_per_cell(device: torch.device) -> None:
     """A shorter group sliced out of a longer batched gather is trimmed to its own length, without changing it."""
     rng = np.random.default_rng(4)
     phones, speakers, pieces, indices, cursor = [], [], [], {}, 0
@@ -412,7 +412,7 @@ def test_groups_of_different_lengths_gathered_together_match_per_cell() -> None:
         pieces.append(rng.standard_normal((length, 3)).astype(np.float32))
         indices[i] = (cursor, cursor + length)
         cursor += length
-    accessor = InMemoryAccessor(indices, torch.from_numpy(np.concatenate(pieces)), torch.device("cpu"))
+    accessor = InMemoryAccessor(indices, torch.from_numpy(np.concatenate(pieces)), device)
     task = Task(Dataset(pl.DataFrame({"phone": phones, "speaker": speakers}), accessor), on="phone", by=["speaker"])
     scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]

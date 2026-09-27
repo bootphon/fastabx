@@ -137,16 +137,20 @@ def test_timestamp_loading_pooling_preserves_label_order(
 @pytest.mark.parametrize("pooling", ["mean", "hamming"])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
 @pytest.mark.parametrize("dim", [1, 3, 64])
-def test_batched_pooling_is_bit_identical_to_pooling_each_item(
-    monkeypatch: pytest.MonkeyPatch, pooling: PoolingName, dtype: torch.dtype, dim: int
+def test_batched_pooling_matches_pooling_each_item(
+    monkeypatch: pytest.MonkeyPatch, pooling: PoolingName, dtype: torch.dtype, dim: int, device: torch.device
 ) -> None:
+    """Items of mixed lengths, pooled by chunked buckets of equal length, come back in order.
+
+    Not bit-identical: depending on the device and the BLAS kernels, the batched hamming product rounds differently.
+    """
     monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "3")  # Also split the buckets of equal length.
     generator = torch.Generator().manual_seed(dim)
     lengths = [1 + (7 * i) % 5 for i in range(20)]
-    items = [torch.randn(length, dim, generator=generator).to(dtype) for length in lengths]
+    items = [torch.randn(length, dim, generator=generator).to(device, dtype) for length in lengths]
     ends = torch.tensor(lengths).cumsum(0).tolist()
     indices = {i: (end - length, end) for i, (end, length) in enumerate(zip(ends, lengths, strict=True))}
-    accessor = InMemoryAccessor(indices, torch.cat(items), torch.device("cpu"))
+    accessor = InMemoryAccessor(indices, torch.cat(items), device)
     pooled = pool_dataset(Dataset(pl.DataFrame({"i": range(20)}), accessor), pooling)
     expected = torch.stack([pooling_function(pooling)(x) for x in items])
-    assert torch.equal(torch.cat(list(pooled.accessor)), expected)
+    torch.testing.assert_close(torch.cat(list(pooled.accessor)), expected, atol=4 * torch.finfo(dtype).eps, rtol=0)
