@@ -51,10 +51,15 @@ describes what fastabx expects from that file.
 :   `frequency` was a `float`. Pass an `int` (`50`), or a `str` for a non-integer frequency
     (`"12.5"`), so that the times stay exact.
 
-[`TimesArrayDimensionError`][fastabx.TimesArrayDimensionError], [`TimesArrayFrontiersError`][fastabx.TimesArrayFrontiersError]
-:   From [`Dataset.from_item_with_times`][fastabx.Dataset.from_item_with_times]: the times array of a file is not 1D,
-    or no timestamp of a file falls between the `onset` and the `offset` of one of its tokens. In the second case,
-    check that the times are in seconds and cover the whole file.
+[`TimesArrayDimensionError`][fastabx.TimesArrayDimensionError], [`TimesArrayFrontiersError`][fastabx.TimesArrayFrontiersError], [`InvalidTimesError`][fastabx.InvalidTimesError]
+:   From [`Dataset.from_item_with_times`][fastabx.Dataset.from_item_with_times]: the times array of a file is not 1D;
+    has non-finite values, is not sorted in non-decreasing order, or does not have one entry per feature frame; or no
+    timestamp of a file falls between the `onset` and the `offset` of one of its tokens. In the last case, check that
+    the times are in seconds and cover the whole file.
+
+[`InvalidFeaturesError`][fastabx.InvalidFeaturesError] — *"... have dtype ..., but the previous files have ..."*
+:   The feature files do not all have the same dtype. Pass `dtype=` to the [`Dataset`][fastabx.Dataset] constructor
+    to convert them all to the same one.
 
 ## Building a Task
 
