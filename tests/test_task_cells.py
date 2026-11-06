@@ -264,3 +264,36 @@ def test_task_rejects_unknown_condition(tiny_dataset: Dataset) -> None:
 def test_task_rejects_non_string_condition(tiny_dataset: Dataset) -> None:
     with pytest.raises(InputTypeError):
         Task(tiny_dataset, on=["phone"])  # ty: ignore[invalid-argument-type]
+
+
+def _random_labels(n: int = 20_000, seed: int = 0) -> pl.DataFrame:
+    rng = np.random.default_rng(seed)
+    return pl.DataFrame(
+        {
+            "phone": rng.choice(list("abcdefghij"), n),
+            "context": rng.choice(list("xyz"), n),
+            "speaker": rng.choice([f"s{i}" for i in range(12)], n),
+        }
+    )
+
+
+@pytest.mark.parametrize("across", [[], ["speaker"]], ids=["within", "across"])
+def test_cells_order_is_deterministic(across: list[str]) -> None:
+    # Joins in multi-threaded Polars don't preserve row order. Cells must still come out identically each time,
+    # otherwise the seeded subsampling picks different items across runs.
+    df = _random_labels().lazy()
+    build = cells_on_by_across if across else cells_on_by
+    reference = build(df, "phone", ["context"], *([across] if across else [])).collect()
+    for _ in range(5):
+        assert build(df, "phone", ["context"], *([across] if across else [])).collect().equals(reference)
+
+
+@pytest.mark.parametrize("across", [[], ["speaker"]], ids=["within", "across"])
+def test_subsampled_task_is_reproducible_with_seed(across: list[str]) -> None:
+    labels = _random_labels()
+    dataset = Dataset.from_numpy(np.zeros((len(labels), 1), dtype=np.float32), labels)
+    subsampler = Subsampler(max_size_group=5, max_x_across=2, seed=0)
+    reference = Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler).cells
+    for _ in range(5):
+        cells = Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler).cells
+        assert cells.equals(reference)

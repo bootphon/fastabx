@@ -76,10 +76,16 @@ def cells_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> pl.LazyFrame:
         cells.join(cells, on=by or None, suffix="_b", how="inner" if by else "cross")  # A_by == B_by
         .filter(pl.col(on) != pl.col(f"{on}_b"), pl.col("len") >= MIN_A_LEN)  # A_on != B_on,  A_len >= MIN_A_LEN
         .select(cs.exclude(f"{on}_x", "len", "len_b"))
+        .sort("__lookup", "__lookup_b")
     )
     return (
-        cells.join(lookup.rename({"index": "index_a"}), on="__lookup", how="left")
-        .join(lookup.rename({"__lookup": "__lookup_b", "index": "index_b"}), on="__lookup_b", how="left")
+        cells.join(lookup.rename({"index": "index_a"}), on="__lookup", how="left", maintain_order="left")
+        .join(
+            lookup.rename({"__lookup": "__lookup_b", "index": "index_b"}),
+            on="__lookup_b",
+            how="left",
+            maintain_order="left",
+        )
         .select(cs.exclude("__lookup", "__lookup_b"))
         .with_columns(index_x=pl.col("index_a"))
     )
@@ -115,11 +121,22 @@ def cells_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: list[st
             *[pl.col(c) != pl.col(f"{c}_x") for c in across],  # A_across, B_across != X_across
         )
         .select(cs.exclude(f"{on}_x"))
+        .sort("__lookup", "__lookup_b", "__lookup_x")
     )
     return (
-        cells.join(lookup.rename({"index": "index_a"}), on="__lookup", how="left")
-        .join(lookup.rename({"__lookup": "__lookup_b", "index": "index_b"}), on="__lookup_b", how="left")
-        .join(lookup.rename({"__lookup": "__lookup_x", "index": "index_x"}), on="__lookup_x", how="left")
+        cells.join(lookup.rename({"index": "index_a"}), on="__lookup", how="left", maintain_order="left")
+        .join(
+            lookup.rename({"__lookup": "__lookup_b", "index": "index_b"}),
+            on="__lookup_b",
+            how="left",
+            maintain_order="left",
+        )
+        .join(
+            lookup.rename({"__lookup": "__lookup_x", "index": "index_x"}),
+            on="__lookup_x",
+            how="left",
+            maintain_order="left",
+        )
         .select(cs.exclude("__lookup", "__lookup_b", "__lookup_x"))
     )
 
