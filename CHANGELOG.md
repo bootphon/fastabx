@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 Releases up to and including 0.8.0 predate this file and are documented at
 <https://github.com/bootphon/fastabx/releases>.
 
-## Unreleased
+## 0.10.0
 
 ### Added
 
@@ -44,6 +44,7 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - L2 normalization no longer overflows or underflows on extreme magnitudes.
 - Hamming pooling and score reduction support float64; callable distances need not be hashable.
 - Duplicate audio identifiers in units files are rejected instead of silently overwritten.
+- Cell order is deterministic when Polars runs multithreaded, so subsampling with a fixed seed is reproducible.
 
 ## 0.9.0
 
