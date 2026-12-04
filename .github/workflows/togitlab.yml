@@ -31,5 +31,5 @@ jobs:
         run: |
           set -eu
           git config --global user.name "github-actions[bot]"
-          git push "https://oauth2:${GITLAB_TOKEN}@${GITLAB_REPO}" HEAD:main --force
-          git push "https://oauth2:${GITLAB_TOKEN}@${GITLAB_REPO}" --tags
+          git push --atomic "https://oauth2:${GITLAB_TOKEN}@${GITLAB_REPO}" \
+            +HEAD:main 'refs/tags/*:refs/tags/*'
