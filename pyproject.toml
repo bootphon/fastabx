@@ -82,6 +82,9 @@ fail_under = 99
 [tool.hatch.version]
 source = "vcs"
 
+[tool.hatch.version.raw-options]
+version_scheme = "no-guess-dev"
+
 [tool.pytest]
 addopts = ["--cov=fastabx"]
 filterwarnings = [

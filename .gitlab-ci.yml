@@ -4,6 +4,7 @@ variables:
   GIT_STRATEGY: clone
   GIT_DEPTH: "0"
   GIT_SUBMODULE_STRATEGY: normal
+  UV_PYTHON: "3.14"
 
 before_script:
   - apt-get update || true
