@@ -36,7 +36,7 @@ class CellGroup:
         mask concatenated along the B axis, in the same order as the B blocks of ``targets``);
         ``None`` when scoring without constraints.
     :param indices: The flat gather list the group was built from (X only when X != A, then A, then every B), kept so
-        consumers that resample the underlying items (see :py:mod:`fastabx.bootstrap`) can recover the dataset row
+        consumers that resample the underlying items (see ``fastabx.bootstrap``) can recover the dataset row
         indices behind each block. Defaults to ``()`` for hand-built groups that don't need it.
     :param nx: The X count, needed alongside ``indices`` to split off the X block when X != A.
     """

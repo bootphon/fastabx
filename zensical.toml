@@ -27,6 +27,8 @@ nav = [
     { "Interactive demo" = "https://colab.research.google.com/github/bootphon/fastabx/blob/main/notebooks/demo.ipynb" },
   ] },
   { "Advanced" = [
+    "advanced/statistics.md",
+    "advanced/bootstrap.md",
     "advanced/comparison.md",
     "advanced/slicing.md",
     "advanced/performance.md",

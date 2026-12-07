@@ -54,8 +54,40 @@ unaffected.
         - collapse
         - details
         - write_csv
+        - replicates
+        - n_replicates
 
 See [Alignment](#alignment) to change how sequences spanning several frames are compared.
+
+::: fastabx.Bootstrap
+    options:
+      members: false
+
+See [Bootstrap](advanced/bootstrap.md) for how to use it and what it does and does not measure.
+
+### Statistics
+
+See [Statistics](advanced/statistics.md) and [Bootstrap](advanced/bootstrap.md).
+
+::: fastabx.stats.crossed_mean
+    options:
+      heading_level: 4
+
+::: fastabx.stats.compare
+    options:
+      heading_level: 4
+
+::: fastabx.stats.bootstrap_collapse
+    options:
+      heading_level: 4
+
+::: fastabx.stats.bootstrap_details
+    options:
+      heading_level: 4
+
+::: fastabx.NestedBootstrapWarning
+    options:
+      heading_level: 4
 
 ## Advanced
 
@@ -199,6 +231,8 @@ have memory to spare and the cells are small.
 - `FASTABX_REDUCTION_FLUSH_COLS` (default 262144): Number of accumulated columns after which the
   per-cell reduction is flushed. Larger values amortise the reduction over more cells, at the cost of
   keeping more intermediate counts around.
+- `FASTABX_BOOTSTRAP_CHUNK_ELEMS` (default 16777216): Bound, in elements, on the intermediate tensors of
+  the bootstrap contraction. Turn down if a bootstrap with many replicates runs out of memory.
 
 ## Exceptions
 
@@ -251,13 +285,20 @@ have memory to spare and the cells are small.
       show_root_toc_entry: false
       heading_level: 4
       members:
+        - BootstrapSubsampledTaskError
         - CollapseError
         - EmptyScoreError
         - IdenticalDistanceDimensionError
         - IncompatibleNormalizationError
         - InvalidLevelsError
+        - InvalidResampleError
+        - InvalidDesignError
+        - InvalidUnitError
+        - MismatchedScoresError
         - NaNDistanceError
+        - NoBootstrapError
         - NoConstraintsError
+        - SymmetricCollapseError
         - PoolingNormalizedError
 
 ### ZeroSpeech ABX

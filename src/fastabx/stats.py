@@ -8,7 +8,7 @@ for multiple comparisons are left to SciPy or statsmodels.
 **Bootstrap.** Two kinds of resampling are supported, and can be combined:
 
 - **tokens**: the items inside each cell, drawn when scoring with ``Score(..., bootstrap=Bootstrap(n))``. They
-  need the distances, so they are computed alongside the point estimate (see :py:mod:`fastabx.bootstrap`).
+  need the distances, so they are computed alongside the point estimate (see ``fastabx.bootstrap``).
 - **categories**: the values of a condition (speakers, contexts, phones...). Resampling a category never requires
   rescoring: a category drawn ``k`` times counts ``k`` times when the cells are averaged, and a category that was
   not drawn drops out. This is done entirely here, at collapse time.

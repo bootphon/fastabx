@@ -276,7 +276,7 @@ class Score:
     ) -> tuple[np.ndarray[tuple[int, int], np.dtype[np.float64]], np.ndarray[tuple[int, int], np.dtype[np.float64]]]:
         """Per-cell token bootstrap replicates, as ``(scores, sizes)`` arrays of shape ``(num_cells, n_replicates)``.
 
-        Rows follow the order of :py:attr:`cells`. Degenerate replicates (no valid ``x != a`` pair left after
+        Rows follow the order of ``cells``. Degenerate replicates (no valid ``x != a`` pair left after
         resampling) are ``nan`` in both arrays. Use :py:func:`fastabx.stats.bootstrap_collapse` to collapse them.
 
         :raises NoBootstrapError: If the ``Score`` was built without a :py:class:`.Bootstrap`.
