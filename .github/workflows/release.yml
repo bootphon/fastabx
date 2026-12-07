@@ -11,22 +11,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  lint:
-    name: Linters
-    runs-on: ubuntu-latest
+  ci:
+    name: CI
+    uses: $/.github/workflows/ci.yml
     permissions:
       security-events: write # Required for upload-sarif (used by zizmor-action) to upload SARIF files.
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: zizmor
-        uses: zizmorcore/zizmor-action@3dc1ecc9bcb9e94e9b2c709687979e1298497054 # v0.6.2
-
-      - name: pre-commit hooks
-        uses: j178/prek-action@4e14d07f9231acabce116ccfca13b13dd9755ece # v3.0.0
 
   notes:
     name: Release notes
@@ -61,44 +50,10 @@ jobs:
           name: release-notes
           path: notes.md
 
-  test:
-    name: Test source code (${{ matrix.os }}, Python ${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
-    needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
-        python-version:
-          - "3.12"
-          - "3.13"
-          - "3.14"
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
-        with:
-          version: "latest"
-          enable-cache: false
-          python-version: ${{ matrix.python-version }}
-
-      - name: Install the project
-        run: uv sync --locked --group test
-
-      - name: Run tests
-        run: uv run pytest
-
   build:
     name: Build distribution
     runs-on: ubuntu-latest
-    needs: [notes, test]
+    needs: [ci, notes]
     permissions:
       actions: write # Upload artifact
       artifact-metadata: write # Create the artifact storage record
