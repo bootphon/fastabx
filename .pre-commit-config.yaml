@@ -24,6 +24,14 @@ repos:
     - id: ruff-check
       args: [ --fix ]
     - id: ruff-format
+- repo: local
+  hooks:
+    - id: clear-notebook-outputs
+      name: clear notebook outputs
+      entry: jupyter nbconvert --clear-output --inplace --ClearMetadataPreprocessor.enabled=True
+      language: python
+      additional_dependencies: [nbconvert]
+      types: [jupyter]
 - repo: https://github.com/astral-sh/uv-pre-commit
   rev: 0.13.7
   hooks:

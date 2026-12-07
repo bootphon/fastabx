@@ -8,7 +8,7 @@ title: fastabx
 
 <div class="page-subtitle">A library for efficient computation of ABX discriminability</div>
 
-[arXiv](https://arxiv.org/abs/2505.02692) · [GitHub](https://github.com/bootphon/fastabx) · [PyPI](https://pypi.org/project/fastabx)
+[arXiv](https://arxiv.org/abs/2505.02692) · [GitHub](https://github.com/bootphon/fastabx) · [PyPI](https://pypi.org/project/fastabx) · [Demo](https://colab.research.google.com/github/bootphon/fastabx/blob/main/notebooks/demo.ipynb)
 
 </div>
 
@@ -62,8 +62,9 @@ If you use fastabx in your work, please cite it:
 - [Item files](items.md): the format describing what to compare, and where to download them.
 - Examples
     - [Gaussians](examples/gaussians.md): ABX on samples drawn from Gaussians, checked against the closed-form score.
-    - [Usage with other libraries](examples/external.md): computing the ZeroSpeech ABX with torchaudio or S3PRL features.
+    - [Usage with other libraries](examples/external.md): computing the ZeroSpeech ABX with torchaudio or Transformers features.
     - [With constraints](examples/constraints.md): filtering the triplets inside each cell.
+    - [Interactive demo](https://colab.research.google.com/github/bootphon/fastabx/blob/main/notebooks/demo.ipynb): run fastabx in your browser with Google Colab.
 - Advanced
     - [Coming from other libraries](advanced/comparison.md): differences with ABXpy and Libri-Light / ZeroSpeech 2021.
     - [Slicing features](advanced/slicing.md): how the onset and offset of a token are turned into a range of frames.

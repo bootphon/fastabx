@@ -148,6 +148,7 @@ allow-magic-value-types = ["str", "int"]
 exclude = [
   "scripts",
   "docs",
+  "**/*.ipynb",
 ]
 
 [tool.typos.default.extend-words]

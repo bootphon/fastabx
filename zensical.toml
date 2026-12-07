@@ -24,6 +24,7 @@ nav = [
     "examples/gaussians.md",
     "examples/external.md",
     "examples/constraints.md",
+    { "Interactive demo" = "https://colab.research.google.com/github/bootphon/fastabx/blob/main/notebooks/demo.ipynb" },
   ] },
   { "Advanced" = [
     "advanced/comparison.md",
@@ -131,3 +132,6 @@ show_symbol_type_toc = true
 signature_crossrefs = true
 extensions = ["docs/mkdocstrings/griffe_extensions.py:SphinxToMarkdown"]
 extra = { source_url = "https://github.com/bootphon/fastabx/blob/main" }
+
+[project.plugins.redirects.redirect_maps]
+"demo/index.md" = "https://colab.research.google.com/github/bootphon/fastabx/blob/main/notebooks/demo.ipynb"
