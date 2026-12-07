@@ -108,6 +108,31 @@ jobs:
       - name: Build the documentation
         run: uv run --locked --group doc zensical build --clean --strict
 
+  gitlab:
+    name: Push to Gitlab
+    runs-on: ubuntu-latest
+    needs: [lint, docs]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment:
+      name: coml-gitlab
+    env:
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+      GITLAB_REPO: gitlab.cognitive-ml.fr/mpoli/fastabx.git
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push
+        shell: bash
+        run: |
+          set -eu
+          git config --global user.name "github-actions[bot]"
+          git push --atomic "https://oauth2:${GITLAB_TOKEN}@${GITLAB_REPO}" \
+            +HEAD:main 'refs/tags/*:refs/tags/*'
+
   artifacts:
     name: Build and smoke-test distributions
     runs-on: ubuntu-latest
@@ -141,28 +166,3 @@ jobs:
             (cd "$RUNNER_TEMP" && "$environment/bin/fastabx" --version)
             index=$((index + 1))
           done
-
-  gitlab:
-    name: Push to Gitlab
-    runs-on: ubuntu-latest
-    needs: [test, test-lowest, docs, artifacts]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    environment:
-      name: coml-gitlab
-    env:
-      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-      GITLAB_REPO: gitlab.cognitive-ml.fr/mpoli/fastabx.git
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Push
-        shell: bash
-        run: |
-          set -eu
-          git config --global user.name "github-actions[bot]"
-          git push --atomic "https://oauth2:${GITLAB_TOKEN}@${GITLAB_REPO}" \
-            +HEAD:main 'refs/tags/*:refs/tags/*'
