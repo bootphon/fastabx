@@ -25,10 +25,11 @@ uv run prek install           # Install the git hooks (lint, format, typos, lock
 The following are what CI runs; they should all pass before a pull request is merged.
 
 ```bash
-uv run pytest                 # Tests, with coverage (must stay above 99%)
-uv run prek run --all-files   # ruff check, ruff format, ty, typos, tombi, zizmor, uv lock/audit
-make docs                     # Build the documentation into docs/build
-uv build                      # Build both release distributions
+uv run pytest                               # Tests, with coverage (must stay above 99%)
+uv run prek run --all-files                 # ruff check, ruff format, ty, typos, tombi, zizmor, uv lock/audit
+uv run --group doc zensical build --strict  # Build the documentation into site/
+uv run --group doc zensical serve           # Preview the documentation with live reload
+uv build                                    # Build both release distributions
 ```
 
 CI additionally installs the wheel and the source distribution into separate clean environments, then runs an

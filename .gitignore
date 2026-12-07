@@ -8,7 +8,7 @@ __pycache__
 .envrc
 build
 dist
-docs/examples/gallery
+/site
 .coverage
 .hypothesis
 .pytest_cache

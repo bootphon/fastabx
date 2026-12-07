@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- fastabx. Teal #2b9e9b, coral #f07167. Wordmark: Futura Medium (as DiscoPhon), outlined. Transparent background: works on light and dark. -->
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="fastabx" viewBox="4 3 58 58">
+  <g stroke-linecap="round">
+    <line x1="15.00" y1="50.00" x2="21.31" y2="24.77" stroke="#2b9e9b" stroke-width="7"/>
+    <line x1="32.52" y1="25.36" x2="42.66" y2="38.88" stroke="#f07167" stroke-width="4.6" stroke-dasharray="0.01 6.63"/>
+    <circle cx="15" cy="50" r="10" fill="#2b9e9b"/>
+    <circle cx="51" cy="50" r="10" fill="#f07167"/>
+    <circle cx="24" cy="14" r="7.6" fill="none" stroke="#2b9e9b" stroke-width="5.4"/>
+  </g>
+</svg>

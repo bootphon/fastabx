@@ -1,0 +1,4 @@
+{#- Link to the source of `obj` on GitHub, like sphinx.ext.linkcode did. -#}
+{% if config.extra.source_url and obj.lineno %}
+  <a class="doc-source-link" href="{{ config.extra.source_url }}/{{ obj.relative_filepath.as_posix() }}#L{{ obj.lineno }}-L{{ obj.endlineno }}" title="View source on GitHub">[source]</a>
+{% endif %}

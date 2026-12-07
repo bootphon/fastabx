@@ -1,4 +1,4 @@
-# Fast ABX evaluation
+<h1><img src="https://raw.githubusercontent.com/bootphon/fastabx/main/docs/assets/logo-full.svg" alt="fastabx" width="360"></h1>
 
 [![PyPI](https://img.shields.io/pypi/v/fastabx)](https://pypi.org/project/fastabx/)
 [![Python](https://img.shields.io/pypi/pyversions/fastabx)](https://pypi.org/project/fastabx/)
@@ -86,9 +86,10 @@ fastabx ./triphone-dev-clean.item ./hubert-l11-dev-clean --max-size-group 10
 
 Scores are ABX error rates: lower is better and chance is 0.5.
 
-See the [user guide](https://docs.cognitive-ml.fr/fastabx/guide.html) for the full pipeline, the
+See the [user guide](https://docs.cognitive-ml.fr/fastabx/guide.html) for the full pipeline and subsampling, the
 [API reference](https://docs.cognitive-ml.fr/fastabx/api.html) for every option, and the
-[examples](https://docs.cognitive-ml.fr/fastabx/examples/index.html) for subsampling, pooling and constraints.
+[constraints example](https://docs.cognitive-ml.fr/fastabx/examples/constraints.html) and
+[extending fastabx](https://docs.cognitive-ml.fr/fastabx/advanced/extending.html) pages for constraints and pooling.
 
 ## Citation
 

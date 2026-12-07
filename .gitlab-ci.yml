@@ -8,7 +8,7 @@ variables:
 
 before_script:
   - apt-get update || true
-  - apt-get -y install curl make git
+  - apt-get -y install curl git
   - curl -LsSf https://astral.sh/uv/install.sh | sh
   - source $HOME/.local/bin/env
 
@@ -20,7 +20,7 @@ deploy:
     - main
   script:
     - set -eu
-    - UV_CACHE_DIR=".uv-cache" make docs
+    - UV_CACHE_DIR=".uv-cache" uv run --locked --group doc zensical build --clean --strict
     - mkdir -p "$DOCS"
     - rm -rf "${DOCS:?}"/*
-    - cp -R docs/build/* "$DOCS"/
+    - cp -R site/* "$DOCS"/

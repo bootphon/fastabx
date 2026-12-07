@@ -1,0 +1,133 @@
+[project]
+site_name = "fastabx"
+site_description = "A library for efficient computation of ABX discriminability."
+site_author = "CoML"
+site_url = "https://docs.cognitive-ml.fr/fastabx/"
+repo_url = "https://github.com/bootphon/fastabx"
+repo_name = "bootphon/fastabx"
+copyright = """
+Copyright &copy; 2025-2026 Maxime Poli, CoML
+"""
+# Keep the Sphinx URLs (api.html, items.html, ...) so that existing links do not break.
+use_directory_urls = false
+exclude_docs = """
+mkdocstrings/
+"""
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = [
+    "abx.md",
+    "guide.md",
+    "items.md",
+  ] },
+  { "Examples" = [
+    "examples/gaussians.md",
+    "examples/external.md",
+    "examples/constraints.md",
+  ] },
+  { "Advanced" = [
+    "advanced/comparison.md",
+    "advanced/slicing.md",
+    "advanced/performance.md",
+    "advanced/extending.md",
+  ] },
+  { "Reference" = [
+    "api.md",
+    "troubleshooting.md",
+  ] },
+]
+extra_javascript = [
+  "javascripts/katex.js",
+  "https://unpkg.com/katex@0/dist/katex.min.js",
+  "https://unpkg.com/katex@0/dist/contrib/auto-render.min.js",
+]
+extra_css = [
+  "stylesheets/extra.css",
+  "https://unpkg.com/katex@0/dist/katex.min.css",
+]
+
+[project.theme]
+favicon = "assets/favicon.svg"
+logo = "assets/favicon.svg"
+features = [
+  "content.code.annotate",
+  "content.code.copy",
+  "content.code.select",
+  "content.footnote.tooltips",
+  "content.tooltips",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[[project.extra.social]]
+icon = "fontawesome/regular/file-lines"
+link = "https://arxiv.org/abs/2505.02692"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/bootphon/fastabx"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/python"
+link = "https://pypi.org/project/fastabx"
+
+[project.plugins.markdown-exec]
+
+[project.plugins.mkdocstrings]
+custom_templates = "docs/mkdocstrings"
+
+[project.plugins.mkdocstrings.handlers.python]
+inventories = [
+  "https://docs.python.org/3/objects.inv",
+  "https://numpy.org/doc/stable/objects.inv",
+  "https://docs.pola.rs/api/python/stable/objects.inv",
+  "https://docs.pytorch.org/docs/main/objects.inv",
+]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "sphinx"
+docstring_section_style = "list"
+filters = "public"
+line_length = 88
+members_order = "source"
+merge_init_into_class = true
+separate_signature = true
+show_overloads = false
+show_root_full_path = false
+show_root_heading = true
+show_signature_annotations = true
+show_source = false
+heading_level = 3
+show_symbol_type_heading = true
+show_symbol_type_toc = true
+signature_crossrefs = true
+extensions = ["docs/mkdocstrings/griffe_extensions.py:SphinxToMarkdown"]
+extra = { source_url = "https://github.com/bootphon/fastabx/blob/main" }

@@ -24,7 +24,7 @@ def subsample_size(value: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the argument parser of the ``fastabx`` CLI. Also used by sphinx-argparse to document it."""
+    """Build the argument parser of the ``fastabx`` CLI. Its help is also shown in the docs."""
     parser = argparse.ArgumentParser(
         prog="fastabx",
         description="ZeroSpeech ABX",

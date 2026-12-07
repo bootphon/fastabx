@@ -51,14 +51,11 @@ dev = [
   "prek>=0.4.5",
 ]
 doc = [
-  "furo>=2024.8.6",
+  "markdown-exec>=1.14.0",
   "matplotlib>=3.10.3",
-  "packaging>=25.0",
-  "sphinx>=8.1.3",
-  "sphinx-argparse>=0.5.2",
-  "sphinx-copybutton>=0.5.2",
-  "sphinx-design>=0.6.1",
-  "sphinx-gallery>=0.21.0",
+  "mkdocstrings-python>=2.0.11",
+  "ruff>=0.17.6",
+  "zensical>=0.1.5",
 ]
 test = [
   "hypothesis>=6.135.31",
@@ -128,18 +125,12 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"docs/conf.py" = [
-  "builtin-variable-shadowing",
+"docs/mkdocstrings/griffe_extensions.py" = [
   "implicit-namespace-package",
 ]
 "tests/*" = [
   "undocumented-public-function",
   "import-outside-top-level",
-]
-"examples/*" = [
-  "D",
-  "line-too-long",
-  "implicit-namespace-package",
 ]
 "scripts/check_features_and_item.py" = [
   "undocumented-public-class",
@@ -157,7 +148,6 @@ allow-magic-value-types = ["str", "int"]
 exclude = [
   "scripts",
   "docs",
-  "examples",
 ]
 
 [tool.typos.default.extend-words]

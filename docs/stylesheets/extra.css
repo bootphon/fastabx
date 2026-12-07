@@ -1,0 +1,105 @@
+/* fastabx colors, from the logo: teal for the primary color, coral for the accent. */
+[data-md-color-primary="custom"] {
+  /* Teal darkened a little so that links keep enough contrast on white. */
+  --md-primary-fg-color: #1f807d;
+  --md-primary-fg-color--light: #2b9e9b;
+  --md-primary-fg-color--dark: #176361;
+  --md-primary-bg-color: #fff;
+  --md-primary-bg-color--light: #ffffffb3;
+}
+
+[data-md-color-accent="custom"] {
+  --md-accent-fg-color: #f07167;
+  --md-accent-fg-color--transparent: #f071671a;
+  --md-accent-bg-color: #fff;
+  --md-accent-bg-color--light: #ffffffb3;
+}
+
+[data-md-color-scheme="slate"][data-md-color-primary="custom"] {
+  --md-primary-fg-color: #2b9e9b;
+  --md-primary-fg-color--light: #3bb8b4;
+  --md-typeset-a-color: #3bb8b4;
+}
+
+/* Home page */
+.md-typeset .hero {
+  text-align: center;
+}
+
+/* The logo is the heading of the home page: no permalink on it. */
+.md-typeset .hero h1 .headerlink {
+  display: none;
+}
+
+.md-typeset .hero-logo {
+  display: block;
+  width: 100%;
+  max-width: 28rem;
+  margin: 1rem auto 0.5rem;
+}
+
+.page-subtitle {
+  font-size: 1.25em;
+  font-weight: 300;
+  color: var(--md-typeset-a-color);
+  margin-bottom: 1rem;
+  line-height: 1.5;
+}
+
+/* Figures sized relative to the text column, not to their own content. */
+.md-typeset figure.full-width {
+  width: 100%;
+}
+
+/* Center the tables, as in the Sphinx docs, with captions above them. */
+.md-typeset .md-typeset__scrollwrap {
+  text-align: center;
+}
+
+.md-typeset .md-typeset__table {
+  text-align: left;
+}
+
+.md-typeset .table-caption {
+  font-style: italic;
+  text-align: center;
+  margin-bottom: -0.5em;
+}
+
+.md-typeset .fruit-table table:not([class]) td {
+  vertical-align: middle;
+}
+
+.md-typeset .fruit-table table:not([class]) td:not(:first-child) {
+  font-size: 2.4em;
+  padding: 0.25em 0.6em;
+  line-height: 1;
+}
+
+/* KaTeX wraps display math in an inline span, which adds an empty line above and below every equation. */
+.md-typeset div.arithmatex > span {
+  display: block;
+}
+
+.md-typeset div.arithmatex .katex-display {
+  margin: 0.8em 0;
+}
+
+/* Matplotlib figures rendered at build time by markdown-exec. */
+.md-typeset .mpl-figure svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: white;
+  border-radius: 0.2rem;
+}
+
+/* Link to the source code of an API object on GitHub, below its signature. */
+.md-typeset .doc-source-link {
+  display: block;
+  width: fit-content;
+  margin: -0.8em 0 0.6em auto;
+  font-size: 0.7rem;
+  font-family: var(--md-code-font-family);
+}
