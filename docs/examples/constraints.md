@@ -9,7 +9,7 @@ In the majority of applications, the ABX evaluation is fully specified using onl
 However, in some cases, because of the specificities of the dataset or the hierarchy of attributes, it can be
 necessary to filter the triplets further.
 
-The [`Subsampler`][fastabx.Subsampler] can already be used to limit the number of [`Cell`][fastabx.Cell] in a
+A [`Subsampler`][fastabx.Subsampler] can already be used to limit the number of [`Cell`][fastabx.Cell] in a
 [`Task`][fastabx.Task], but it only operates at the cell level, not at the triplet level. It can subsample the cells,
 and remove some based on the categories used for the ON, BY, and ACROSS conditions. But there is no constrained
 filtering inside each cell.

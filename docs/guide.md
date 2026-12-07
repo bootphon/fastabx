@@ -119,20 +119,23 @@ print(task[0])
 ```
 
 To control the size and number of cells, a [`Task`][fastabx.Task] can be instantiated with an additional
-[`Subsampler`][fastabx.Subsampler]. The [`Subsampler`][fastabx.Subsampler] implements the two subsampling methods done
-in Libri-Light. First, it can cap the number of $a$, $b$ and $x$ independently in each cell (with `max_size_group`).
-Second, when ACROSS conditions are specified, it can limit the number of distinct observed combinations
-of ACROSS values that $x$ can take for each fixed (A, B) group (with `max_x_across`). With several
-ACROSS columns, complete tuples are sampled.
+[`Subsampler`][fastabx.Subsampler]. Two subsamplers implement the two subsampling methods done in Libri-Light.
+First, the [`SizeSubsampler`][fastabx.SizeSubsampler] caps the number of $a$, $b$ and $x$ independently in each cell.
+Second, when ACROSS conditions are specified, the [`AcrossGroupSubsampler`][fastabx.AcrossGroupSubsampler] limits the
+number of distinct observed combinations of ACROSS values that $x$ can take for each fixed (A, B) group. With several
+ACROSS columns, complete tuples are sampled. Subsamplers are chained with `+`, and
+[`librilight_subsampler`][fastabx.librilight_subsampler] chains both as in Libri-Light (`max_x_across`, then
+`max_size_group`).
 
 ```python
-from fastabx import Subsampler, Task
+from fastabx import Task, librilight_subsampler
 
 task = Task(dataset, on="#phone", by=["next-phone", "prev-phone"], across=["speaker"])
 print(len(task))
 # 5437695
 
-subsampler = Subsampler(max_size_group=10, max_x_across=5)
+subsampler = librilight_subsampler(seed=0, max_size_group=10, max_x_across=5)
+# Same as AcrossGroupSubsampler(seed=0, size=5) + SizeSubsampler(seed=0, size=10)
 task = Task(
     dataset,
     on="#phone",

@@ -31,7 +31,7 @@ def task_cells(
     else:
         cells = cells_on_by(dataset.labels.lazy(), on, by)
     if subsampler is not None:
-        cells = subsampler(cells, with_across=bool(across))
+        cells = subsampler(cells)
     return cells.with_columns(
         description=cell_description(on, by, across),
         header=cell_header(on, by, across),
@@ -79,7 +79,7 @@ class Task:
             by=by,
             across=across,
             is_symmetric=not bool(across),
-            subsampler_description=subsampler.description(with_across=bool(across)) if subsampler is not None else "",
+            subsampler_description=subsampler.description() if subsampler is not None else "",
         )
 
     def _set_parts(

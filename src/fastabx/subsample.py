@@ -1,4 +1,7 @@
-"""Subsampling functions."""
+"""Subsampling of the cells of a :py:class:`.Task`."""
+
+import abc
+from collections.abc import Iterable
 
 import polars as pl
 import polars.selectors as cs
@@ -6,7 +9,7 @@ import polars.selectors as cs
 from fastabx.cell import INDEX_COLUMNS
 from fastabx.verify import verify_subsampler_params
 
-__all__ = ["Subsampler"]
+__all__ = ["AcrossGroupSubsampler", "ConcatSubsampler", "SizeSubsampler", "Subsampler", "librilight_subsampler"]
 
 
 def subsample_each_cell(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
@@ -32,8 +35,13 @@ def subsample_each_cell(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
 
 
 def subsample_across_group(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
-    """Retain up to ``size`` observed tuples of X conditions for each A/B condition group."""
+    """Retain up to ``size`` observed tuples of X conditions for each A/B condition group.
+
+    Cells without an ACROSS condition have no X conditions, and are returned unchanged.
+    """
     x_cols = [c for c in df.collect_schema() if c.endswith("_x") and c != "index_x"]
+    if not x_cols:
+        return df
     group_cols = df.select(~(INDEX_COLUMNS | cs.ends_with("_x"))).collect_schema().names()
     return (
         df.group_by(group_cols, maintain_order=True)
@@ -44,12 +52,11 @@ def subsample_across_group(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFra
     )
 
 
-class Subsampler:
+class Subsampler(abc.ABC):
     """Subsample the ABX :py:class:`.Task`.
 
-    Each cell is limited to ``max_size_group`` items for A, B and X independently.
-    When using "across" conditions, each group of (A, B) is limited to ``max_x_across`` possible values for X.
-    Subsampling for one or more conditions can be disabled by setting the corresponding argument to ``None``.
+    Subsamplers can be chained with ``+``: ``first + second`` applies ``first``, then ``second``.
+    See :py:func:`librilight_subsampler` for the subsampling done in Libri-Light and ZeroSpeech 2021.
 
     .. note::
         The subsampling is reproducible given ``seed``, but it is not an i.i.d. sample. A single fixed seed
@@ -57,33 +64,103 @@ class Subsampler:
         what keeps A and X in step in symmetric cells (where they are the same set, and where scoring relies on
         it to drop the diagonal), and the flip side is that the items retained in cells of equal size are
         correlated rather than drawn independently.
-
-    :param max_size_group: Maximum number of instances of A, B, or X in each :py:class:`.Cell`.
-        Set to 10 in the original ZeroSpeech ABX code. Disabled if set to ``None``.
-    :param max_x_across: In the "across" speaker mode, maximum number of X considered for given values of A and B.
-        Set to 5 in the original ZeroSpeech ABX code. Disabled if set to ``None``.
-    :param seed: The random seed for the subsampling, default is 0.
     """
 
-    def __init__(self, max_size_group: int | None, max_x_across: int | None, seed: int = 0) -> None:
-        verify_subsampler_params(max_size_group, max_x_across, seed=seed)
-        self.max_size_group = max_size_group
-        self.max_x_across = max_x_across
-        self.seed = seed
+    _description: str
 
-    def __call__(self, lazy_cells: pl.LazyFrame, *, with_across: bool) -> pl.LazyFrame:
-        """Subsample the cells."""
-        if with_across and self.max_x_across is not None:
-            lazy_cells = subsample_across_group(lazy_cells, self.max_x_across, self.seed)
-        if self.max_size_group is not None:
-            lazy_cells = subsample_each_cell(lazy_cells, self.max_size_group, self.seed)
-        return lazy_cells
-
-    def description(self, *, with_across: bool) -> str:
+    def description(self) -> str:
         """Return a description of the subsampling."""
-        desc = []
-        if self.max_size_group is not None:
-            desc.append(f"maximal number of A, B, or X in a cell: {self.max_size_group}")
-        if with_across and self.max_x_across is not None:
-            desc.append(f"maximal number of X for (A, B): {self.max_x_across}")
-        return ",".join(desc)
+        return self._description
+
+    @abc.abstractmethod
+    def __call__(self, cells: pl.LazyFrame) -> pl.LazyFrame:
+        """Subsample the cells."""
+
+    def __add__(self, other: "Subsampler") -> "ConcatSubsampler":
+        """Chain multiple :py:class:`.Subsampler`."""
+        return ConcatSubsampler([self, other])
+
+    def __repr__(self) -> str:
+        return f"Subsampler({self.description()})"
+
+
+class ConcatSubsampler(Subsampler):
+    """Concatenation of multiple :py:class:`.Subsampler`. Apply them one after the other."""
+
+    def __init__(self, subsamplers: Iterable[Subsampler]) -> None:
+        self._subsamplers = list(subsamplers)
+        self._description = ", ".join(subsampler.description() for subsampler in self._subsamplers)
+
+    def __call__(self, cells: pl.LazyFrame) -> pl.LazyFrame:
+        """Subsample the cells."""
+        for subsampler in self._subsamplers:
+            cells = subsampler(cells)
+        return cells
+
+
+class SizeSubsampler(Subsampler):
+    """Subsample each cell by taking at most ``size`` instances of A, B, and X independently.
+
+    :param seed: The random seed for the subsampling.
+    :param size: Maximum number of instances of A, B, or X in each :py:class:`.Cell`.
+        Set to 10 in the original ZeroSpeech ABX code.
+    """
+
+    def __init__(self, seed: int, size: int) -> None:
+        verify_subsampler_params(size, seed=seed)
+        self._seed = seed
+        self._size = size
+        self._description = f"maximal number of A, B, or X in a cell: {self._size}"
+
+    def __call__(self, cells: pl.LazyFrame) -> pl.LazyFrame:
+        """Subsample the cells."""
+        return subsample_each_cell(cells, self._size, self._seed)
+
+
+class AcrossGroupSubsampler(Subsampler):
+    """Subsample each group of "across" conditions by taking ``size`` possible values for X in each group.
+
+    Each group of (A, B) is limited to ``size`` distinct observed combinations of the ACROSS values that X can take.
+    With several ACROSS columns, complete tuples are sampled. A :py:class:`.Task` without ACROSS conditions is left
+    unchanged.
+
+    :param seed: The random seed for the subsampling.
+    :param size: Maximum number of X considered for given values of A and B.
+        Set to 5 in the original ZeroSpeech ABX code.
+    """
+
+    def __init__(self, seed: int, size: int) -> None:
+        verify_subsampler_params(size, seed=seed)
+        self._seed = seed
+        self._size = size
+        self._description = f"maximal number of X for (A, B): {self._size}"
+
+    def __call__(self, cells: pl.LazyFrame) -> pl.LazyFrame:
+        """Subsample the cells."""
+        return subsample_across_group(cells, self._size, self._seed)
+
+
+def librilight_subsampler(seed: int, max_size_group: int | None, max_x_across: int | None) -> Subsampler | None:
+    """Replicate the subsampling of Libri-Light.
+
+    The ACROSS groups are subsampled first, then each cell. Returns ``None`` if both are disabled.
+
+    :param seed: The random seed for the subsampling.
+    :param max_size_group: Maximum number of instances of A, B, or X in each :py:class:`.Cell`
+        (see :py:class:`.SizeSubsampler`). Set to 10 in the original ZeroSpeech ABX code. Disabled if ``None``.
+    :param max_x_across: In the "across" speaker mode, maximum number of X considered for given values of A and B
+        (see :py:class:`.AcrossGroupSubsampler`). Set to 5 in the original ZeroSpeech ABX code. Disabled if ``None``.
+    """
+    verify_subsampler_params(max_size_group, max_x_across, seed=seed)
+    subsamplers: list[Subsampler] = []
+    if max_x_across is not None:
+        subsamplers.append(AcrossGroupSubsampler(seed, max_x_across))
+    if max_size_group is not None:
+        subsamplers.append(SizeSubsampler(seed, max_size_group))
+    match subsamplers:
+        case []:
+            return None
+        case [subsampler]:
+            return subsampler
+        case _:
+            return ConcatSubsampler(subsamplers)

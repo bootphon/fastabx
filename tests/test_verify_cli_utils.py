@@ -402,7 +402,7 @@ def test_cli_accepts_exact_fractional_frequency() -> None:
 @pytest.mark.parametrize("flag", ["--max-size-group", "--max-x-across"])
 @pytest.mark.parametrize("value", ["0", "1"])
 def test_cli_rejects_too_small_subsample_size(flag: str, value: str) -> None:
-    """A size the ``Subsampler`` would reject is caught by the parser, with the usage rather than a traceback."""
+    """A size the subsampler would reject is caught by the parser, with the usage rather than a traceback."""
     parser = build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["a.item", "feats", "--max-size-group", "10", flag, value])

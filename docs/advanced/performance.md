@@ -49,9 +49,9 @@ Three quantities, in decreasing order of how often they matter:
 more than thousands of small ones. This is what the [`Subsampler`][fastabx.Subsampler] is for:
 
 ```python
-from fastabx import Subsampler, Task
+from fastabx import Task, librilight_subsampler
 
-subsampler = Subsampler(max_size_group=10, max_x_across=5)
+subsampler = librilight_subsampler(seed=0, max_size_group=10, max_x_across=5)
 task = Task(dataset, on="#phone", by=["prev-phone", "next-phone"], across=["speaker"], subsampler=subsampler)
 ```
 

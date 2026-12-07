@@ -23,7 +23,13 @@ from fastabx.distance import (
 )
 from fastabx.pooling import PooledDataset, PoolingName, PoolingNormalizedError, pool_dataset
 from fastabx.score import CollapseError, EmptyScoreError, IncompatibleNormalizationError, Score
-from fastabx.subsample import Subsampler
+from fastabx.subsample import (
+    AcrossGroupSubsampler,
+    ConcatSubsampler,
+    SizeSubsampler,
+    Subsampler,
+    librilight_subsampler,
+)
 from fastabx.task import Task
 from fastabx.utils import InvalidEnvironmentVariableError
 from fastabx.verify import (
@@ -49,11 +55,13 @@ from fastabx.zerospeech import InvalidSpeakerOrContextError, MissingMaxXAcrossEr
 
 __all__ = [
     "Accessor",
+    "AcrossGroupSubsampler",
     "Alignment",
     "AlignmentName",
     "Batch",
     "Cell",
     "CollapseError",
+    "ConcatSubsampler",
     "Constraints",
     "Dataset",
     "Distance",
@@ -92,6 +100,7 @@ __all__ = [
     "PoolingNormalizedError",
     "PrecomputedCellsError",
     "Score",
+    "SizeSubsampler",
     "Subsampler",
     "Task",
     "TimesArrayDimensionError",
@@ -99,6 +108,7 @@ __all__ = [
     "UnknownConditionError",
     "abx_on_cell",
     "constraints_all_different",
+    "librilight_subsampler",
     "pool_dataset",
     "zerospeech_abx",
 ]

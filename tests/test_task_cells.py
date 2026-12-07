@@ -21,7 +21,7 @@ from fastabx.cell import (
     cells_on_by,
     cells_on_by_across,
 )
-from fastabx.subsample import Subsampler
+from fastabx.subsample import librilight_subsampler
 
 
 def _df(d: dict[str, list[object]]) -> pl.LazyFrame:
@@ -126,7 +126,7 @@ def test_task_iter_matches_indexing(tiny_dataset: Dataset) -> None:
 
 
 def test_task_repr_reflects_conditions(tiny_dataset: Dataset) -> None:
-    sub = Subsampler(max_size_group=3, max_x_across=2, seed=0)
+    sub = librilight_subsampler(seed=0, max_size_group=3, max_x_across=2)
     task = Task(tiny_dataset, on="phone", by=["context"], across=["speaker"], subsampler=sub)
     rep = repr(task)
     assert "ON(phone)" in rep
@@ -292,7 +292,7 @@ def test_cells_order_is_deterministic(across: list[str]) -> None:
 def test_subsampled_task_is_reproducible_with_seed(across: list[str]) -> None:
     labels = _random_labels()
     dataset = Dataset.from_numpy(np.zeros((len(labels), 1), dtype=np.float32), labels)
-    subsampler = Subsampler(max_size_group=5, max_x_across=2, seed=0)
+    subsampler = librilight_subsampler(seed=0, max_size_group=5, max_x_across=2)
     reference = Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler).cells
     for _ in range(5):
         cells = Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler).cells

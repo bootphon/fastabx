@@ -12,7 +12,15 @@ from fastabx.constraints import (
     apply_constraints,
     constraints_all_different,
 )
-from fastabx.subsample import Subsampler, subsample_across_group, subsample_each_cell
+from fastabx.subsample import (
+    AcrossGroupSubsampler,
+    ConcatSubsampler,
+    SizeSubsampler,
+    Subsampler,
+    librilight_subsampler,
+    subsample_across_group,
+    subsample_each_cell,
+)
 from fastabx.verify import InputTypeError
 
 
@@ -54,33 +62,89 @@ def test_subsample_each_cell_different_seed_different_selection() -> None:
     )
 
 
+def _across_cells_frame() -> pl.LazyFrame:
+    """Cells of an across task: one (A, B) group with five possible speakers for X."""
+    return pl.DataFrame(
+        {
+            "phone": ["a"] * 5,
+            "phone_b": ["b"] * 5,
+            "speaker": ["s1"] * 5,
+            "speaker_x": ["s2", "s3", "s4", "s5", "s6"],
+            "index_a": [list(range(10))] * 5,
+            "index_b": [list(range(10, 20))] * 5,
+            "index_x": [list(range(20 + 10 * i, 30 + 10 * i)) for i in range(5)],
+        }
+    ).lazy()
+
+
 def test_subsampler_description() -> None:
-    sub = Subsampler(max_size_group=10, max_x_across=5)
-    desc = sub.description(with_across=True)
-    assert "10" in desc
-    assert "5" in desc
-    assert "X" in desc
-
-    desc_no_across = sub.description(with_across=False)
-    assert "10" in desc_no_across
-    assert "5" not in desc_no_across
+    size, across = SizeSubsampler(0, 10), AcrossGroupSubsampler(0, 5)
+    assert size.description() == "maximal number of A, B, or X in a cell: 10"
+    assert across.description() == "maximal number of X for (A, B): 5"
+    assert (across + size).description() == f"{across.description()}, {size.description()}"
+    assert repr(size) == f"Subsampler({size.description()})"
 
 
-def test_subsampler_disabled_passes_through() -> None:
-    sub = Subsampler(max_size_group=None, max_x_across=None)
+def test_subsampler_is_abstract() -> None:
+    assert Subsampler.__abstractmethods__ == frozenset({"__call__"})
+
+
+def test_size_and_across_subsamplers_call_the_subsampling_functions() -> None:
+    df = _across_cells_frame()
+    assert SizeSubsampler(3, 5)(df).collect().equals(subsample_each_cell(df, size=5, seed=3).collect())
+    assert AcrossGroupSubsampler(3, 2)(df).collect().equals(subsample_across_group(df, size=2, seed=3).collect())
+
+
+def test_concat_subsampler_applies_in_order() -> None:
+    df = _across_cells_frame()
+    size, across = SizeSubsampler(0, 5), AcrossGroupSubsampler(0, 2)
+    chained = across + size
+    assert isinstance(chained, ConcatSubsampler)
+    assert chained(df).collect().equals(size(across(df)).collect())
+
+
+def test_across_subsampler_leaves_cells_without_across_unchanged() -> None:
     df = _cells_frame()
-    out = sub(df, with_across=False).collect()
-    expected = df.collect()
-    assert out.equals(expected)
+    assert AcrossGroupSubsampler(0, 2)(df).collect().equals(df.collect())
+
+
+@pytest.mark.parametrize(
+    ("max_size_group", "max_x_across", "expected"),
+    [
+        (None, None, None),
+        (10, None, SizeSubsampler(0, 10)),
+        (None, 5, AcrossGroupSubsampler(0, 5)),
+        (10, 5, AcrossGroupSubsampler(0, 5) + SizeSubsampler(0, 10)),
+    ],
+)
+def test_librilight_subsampler(
+    max_size_group: int | None, max_x_across: int | None, expected: Subsampler | None
+) -> None:
+    """Libri-Light subsamples the ACROSS groups first, then each cell."""
+    sub = librilight_subsampler(0, max_size_group, max_x_across)
+    if expected is None:
+        assert sub is None
+        return
+    assert sub is not None
+    assert type(sub) is type(expected)
+    assert sub.description() == expected.description()
+    df = _across_cells_frame()
+    assert sub(df).collect().equals(expected(df).collect())
 
 
 def test_subsampler_rejects_invalid_sizes() -> None:
     with pytest.raises(TypeError):
-        Subsampler(max_size_group=1, max_x_across=None)  # must be > 1
+        SizeSubsampler(0, 1)  # must be > 1
     with pytest.raises(TypeError):
-        Subsampler(max_size_group="oops", max_x_across=None)  # ty: ignore[invalid-argument-type]
+        AcrossGroupSubsampler(0, "oops")  # ty: ignore[invalid-argument-type]
     with pytest.raises(InputTypeError):
-        Subsampler(max_size_group=10, max_x_across=5, seed=0.5)  # ty: ignore[invalid-argument-type]
+        SizeSubsampler(0.5, 10)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError):
+        librilight_subsampler(0, 1, None)
+    with pytest.raises(TypeError):
+        librilight_subsampler(0, "oops", None)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(InputTypeError):
+        librilight_subsampler(0.5, 10, 5)  # ty: ignore[invalid-argument-type]
 
 
 def test_constraints_all_different_builds_expressions() -> None:
@@ -258,7 +322,7 @@ def test_condition_named_like_an_index_column_is_not_treated_as_one() -> None:
     from fastabx import Score
 
     dataset = _dataset_with_index_prefixed_label()
-    task = Task(dataset, on="phone", by=["indexer"], subsampler=Subsampler(2, None))
+    task = Task(dataset, on="phone", by=["indexer"], subsampler=SizeSubsampler(0, 2))
     assert "indexer" in task.cells.columns
     score = Score(task, "euclidean", progress=False)
     assert "indexer" in score.details(levels=[]).columns

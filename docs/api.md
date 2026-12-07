@@ -45,7 +45,23 @@ unaffected.
 
 ::: fastabx.Subsampler
     options:
+      members:
+        - description
+        - __add__
+
+::: fastabx.SizeSubsampler
+    options:
       members: false
+
+::: fastabx.AcrossGroupSubsampler
+    options:
+      members: false
+
+::: fastabx.ConcatSubsampler
+    options:
+      members: false
+
+::: fastabx.librilight_subsampler
 
 ::: fastabx.Score
     options:

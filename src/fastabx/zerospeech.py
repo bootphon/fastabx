@@ -10,7 +10,7 @@ import torch
 from fastabx.dataset import Dataset
 from fastabx.distance import DistanceName
 from fastabx.score import Score
-from fastabx.subsample import Subsampler
+from fastabx.subsample import librilight_subsampler
 from fastabx.task import Task
 
 __all__ = ["InvalidSpeakerOrContextError", "MissingMaxXAcrossError", "zerospeech_abx"]
@@ -100,10 +100,10 @@ def zerospeech_abx(
     :param item: Path to the item file.
     :param root: Path to the root directory containing either the features or the audio files.
     :param max_size_group: Maximum number of instances of A, B, or X in each :py:class:`.Cell`.
-        Passed to the :py:class:`.Subsampler` of the :py:class:`.Task`. Set to 10 in the original ZeroSpeech ABX code.
+        Passed to :py:func:`.librilight_subsampler`. Set to 10 in the original ZeroSpeech ABX code.
         Required; disabled if set to ``None``.
     :param max_x_across: In the "across" speaker mode, maximum number of X considered for given values of A and B.
-        Passed to the :py:class:`.Subsampler` of the :py:class:`.Task`.
+        Passed to :py:func:`.librilight_subsampler`.
         Set to 5 in the original ZeroSpeech ABX code. Required when ``speaker="across"`` (pass ``None`` explicitly to
         disable it); ignored otherwise.
     :param speaker: The speaker mode, either "within" or "across". Defaults to "within".
@@ -139,7 +139,7 @@ def zerospeech_abx(
             by, across = None, ["speaker"]
         case _:
             raise InvalidSpeakerOrContextError
-    subsampler = Subsampler(max_size_group, max_x_across, seed)
+    subsampler = librilight_subsampler(seed, max_size_group, max_x_across if across is not None else None)
     dataset = Dataset.from_item(
         item,
         root,

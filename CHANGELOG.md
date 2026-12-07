@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 Releases up to and including 0.8.0 predate this file and are documented at
 <https://github.com/bootphon/fastabx/releases>.
 
+## Unreleased
+
+### Changed
+
+- **Breaking:** `Subsampler` is now an abstract base class. `Subsampler(max_size_group, max_x_across, seed)`
+  is replaced by `SizeSubsampler(seed, size)` and `AcrossGroupSubsampler(seed, size)`, chained with `+`, or by
+  `librilight_subsampler(seed, max_size_group, max_x_across)`, which gives the same cells as before.
+  `Subsampler.description()` and `Subsampler.__call__` no longer take `with_across`: an
+  `AcrossGroupSubsampler` leaves a task without ACROSS conditions unchanged.
+
 ## 0.10.0
 
 ### Added
