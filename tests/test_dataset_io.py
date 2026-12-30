@@ -1,5 +1,6 @@
 """Tests for ``fastabx.dataset`` — constructors, accessors, and on-disk I/O paths."""
 
+import copy
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -8,6 +9,8 @@ import numpy as np
 import polars as pl
 import pytest
 import torch
+from hypothesis import given
+from hypothesis import strategies as st
 
 from fastabx import Dataset, PooledDataset
 from fastabx.accessor import Batch, InMemoryAccessor, normalize_with_singularity
@@ -17,6 +20,7 @@ from fastabx.dataset import (
     FrequencyTypeError,
     InvalidItemFileError,
     NonFiniteError,
+    SharedFrames,
     TimesArrayDimensionError,
     TimesArrayFrontiersError,
     decimal_frequency,
@@ -28,6 +32,7 @@ from fastabx.dataset import (
     read_labels,
 )
 from fastabx.utils import resolve_device
+from fastabx.verify import InvalidFeatureDtypeError
 from tests.conftest import accessor_data
 
 
@@ -730,15 +735,15 @@ def test_items_do_not_depend_on_the_loading_blocks(
         view.copy_(files[name])
         return view
 
-    indices, data = load_data_from_item(
+    accessor = load_data_from_item(
         {name: name for name in files}, labels, 1, feature_maker, "#file", "onset", "offset", device, dtype=dtype
     )
-    assert data.device.type == device.type
-    assert data.dtype == (dtype or torch.float32)
-    assert len(data) == sum(end - start for start, end in indices.values())
+    assert accessor.data.device.type == device.type
+    assert accessor.data.dtype == (dtype or torch.float32)
+    covered = {(name, t) for name, onset, offset in labels.iter_rows() for t in range(int(onset), int(offset))}
+    assert len(accessor.data) == len(covered)  # Frames are stored once, even if they belong to several items.
     for i, (name, onset, offset) in enumerate(labels.iter_rows()):
-        start, end = indices[i]
-        assert torch.equal(data[start:end].cpu(), files[name][int(onset) : int(offset)].to(data.dtype))
+        assert torch.equal(accessor[i].cpu(), files[name][int(onset) : int(offset)].to(accessor.data.dtype))
 
 
 @pytest.mark.parametrize("block_bytes", [1, 2**28])
@@ -760,3 +765,61 @@ def test_non_finite_file_is_named_among_the_files_of_its_block(
     files["f1"][3, 0] = float("inf")
     with pytest.raises(NonFiniteError, match="f1"):
         load(None)
+
+
+@given(
+    st.lists(st.tuples(st.integers(0, 3), st.integers(0, 12), st.integers(1, 6)), min_size=1, max_size=20).map(sorted)
+)
+def test_shared_frames_cover_each_item_once(items: list[tuple[int, int, int]]) -> None:
+    """The runs are the covered frames of each file, in order, and each item is found where it is expected."""
+    present = sorted({file for file, _, _ in items})
+    files = np.array([present.index(file) for file, _, _ in items])
+    starts = np.array([start for _, start, _ in items])
+    ends = starts + np.array([length for _, _, length in items])
+    frames = SharedFrames.from_items(files, starts, ends)
+    run_files = np.repeat(np.arange(len(present)), frames.per_file)
+    stored = [(f, t) for f, s, e in zip(run_files, frames.starts, frames.ends, strict=True) for t in range(s, e)]
+    covered = {(f, t) for f, s, e in zip(files, starts, ends, strict=True) for t in range(s, e)}
+    assert stored == sorted(covered)
+    for f, s, e, at in zip(files, starts, ends, frames.item_starts, strict=True):
+        assert stored[at : at + e - s] == [(f, t) for t in range(s, e)]
+
+
+def _overlapping_accessor(device: torch.device, dtype: torch.dtype = torch.float32) -> InMemoryAccessor:
+    """Three items sharing some frames, one of which is null."""
+    features = torch.arange(24, dtype=dtype).view(8, 3)
+    labels = pl.DataFrame({"#file": ["f"] * 3, "onset": map(Decimal, (2, 0, 1)), "offset": map(Decimal, (6, 3, 4))})
+    features[2] = 0
+    return load_data_from_item({"f": features}, labels, 1, lambda x: x, "#file", "onset", "offset", device)
+
+
+def test_loaded_features_are_normalized_in_place(device: torch.device) -> None:
+    accessor = _overlapping_accessor(device)
+    before = accessor.data
+    pointer, expected = before.data_ptr(), normalize_with_singularity(before.clone())
+    accessor.normalize_()
+    assert accessor.data.data_ptr() == pointer
+    assert torch.equal(accessor.data, expected)
+    accessor.normalize_()
+    assert torch.equal(accessor.data, expected)
+
+
+@pytest.mark.parametrize("kind", ["reassigned", "copied"])
+def test_normalization_follows_the_current_features(device: torch.device, kind: str) -> None:
+    """Features replaced after loading are the ones that get normalized, not those that were loaded."""
+    accessor = _overlapping_accessor(device)
+    if kind == "reassigned":
+        accessor.data = torch.add(accessor.data, 1)
+    else:
+        accessor = copy.deepcopy(accessor)
+        accessor.data[0] = 5
+    expected = normalize_with_singularity(accessor.data.clone())
+    accessor.normalize_()
+    assert torch.equal(accessor.data, expected)
+
+
+def test_no_additional_column_for_discrete_units(device: torch.device) -> None:
+    accessor = _overlapping_accessor(device, torch.int64)
+    assert accessor.data.is_contiguous()
+    with pytest.raises(InvalidFeatureDtypeError):
+        accessor.normalize_()

@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, Self
 
 import numpy as np
 import numpy.typing as npt
@@ -93,6 +93,7 @@ class InMemoryAccessor:
             msg = "Accessor slices must lie within the feature tensor's frame dimension."
             raise InvalidFeaturesError(msg)
         self.data = data.to(self.device)
+        self._storage: torch.Tensor | None = None
         self.is_normalized = False
         size = max(self.indices) + 1
         starts, lengths = np.zeros(size, dtype=np.int64), np.zeros(size, dtype=np.int64)
@@ -101,6 +102,16 @@ class InMemoryAccessor:
         self._lengths_np = lengths
         self._starts = torch.from_numpy(starts).to(self.device)
         self._lengths = torch.from_numpy(lengths).to(dtype=torch.int32, device=self.device)
+
+    @classmethod
+    def _from_storage(cls, indices: dict[int, tuple[int, int]], storage: torch.Tensor, device: torch.device) -> Self:
+        """Build an accessor on all the columns of ``storage`` but the last, which is left for :py:meth:`normalize_`.
+
+        The accessor owns ``storage``, and normalizes it in place instead of copying it.
+        """
+        accessor = cls(indices, storage[:, :-1], device)
+        accessor._storage = storage
+        return accessor
 
     def __repr__(self) -> str:
         return f"InMemoryAccessor(data of shape {tuple(self.data.shape)}, with {len(self)} items)"
@@ -127,7 +138,12 @@ class InMemoryAccessor:
         """L2 normalize the data in place, and extend it with a singularity border. Idempotent."""
         if self.is_normalized:
             return
-        self.data = normalize_with_singularity(self.data)
+        storage, self._storage = self._storage, None
+        # ``data`` may have been reassigned since the accessor was built: only use a storage that still holds it.
+        if storage is not None and self.data.is_set_to(storage[:, :-1]):
+            self.data = normalize_storage_with_singularity_(storage)
+        else:
+            self.data = normalize_with_singularity(self.data)
         self.is_normalized = True
 
     def batched(self, indices: ArrayLike) -> Batch:
@@ -153,15 +169,23 @@ def normalize_with_singularity(x: torch.Tensor) -> torch.Tensor:
     Null vectors are then at angular distance 0 from each other and 0.5 from any non-null vector.
     """
     verify_continuous_dtype(x)
-    dim = x.size(1)
-    scale = x.norm(p=float("inf"), dim=1, keepdim=True)
+    out = x.new_empty((x.size(0), x.size(1) + 1))
+    out[:, :-1].copy_(x)
+    return normalize_storage_with_singularity_(out)
+
+
+def normalize_storage_with_singularity_(storage: torch.Tensor) -> torch.Tensor:
+    """Normalize in place vectors stored in all the columns but the last, which is overwritten by the extension.
+
+    See :py:func:`normalize_with_singularity`.
+    """
+    verify_continuous_dtype(storage)
+    head = storage[:, :-1]
+    scale = head.norm(p=float("inf"), dim=1, keepdim=True)
     zero_mask = scale == 0
-    out = x.new_empty((x.size(0), dim + 1))
-    head = out[:, :dim]
-    head.copy_(x)
     head.div_(scale.masked_fill(zero_mask, 1.0))
-    norm_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+    norm_dtype = torch.float64 if storage.dtype == torch.float64 else torch.float32
     norm = head.norm(dim=1, keepdim=True, dtype=norm_dtype)
     head.div_(norm.masked_fill(zero_mask, 1.0))
-    out[:, dim] = zero_mask.squeeze(1)
-    return out
+    storage[:, -1] = zero_mask.squeeze(1)
+    return storage

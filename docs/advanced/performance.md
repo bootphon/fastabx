@@ -16,14 +16,16 @@ dataset = Dataset.from_item(item, features, 50, device="cpu")  # forced on CPU
 dataset = Dataset.from_item(item, features, 50, device="cuda:1")  # second GPU
 ```
 
-The tensor holds every token, concatenated along time: its size is
+The tensor holds the frames of every token: its size is
 `total number of frames × dimension × element size` (4 bytes in float32, 8 in float64). Constructors preserve
-the source dtype unless `dtype=...` requests a conversion. A corpus of a few hundred
-thousand triphones, at 50 Hz and 768 dimensions, corresponds to a few gigabytes.
+the source dtype unless `dtype=...` requests a conversion. [`Dataset.from_item`][fastabx.Dataset.from_item] stores
+each frame once, even when it belongs to several tokens, as with overlapping triphones. The 160 thousand triphones of
+LibriSpeech dev-clean, at 50 Hz and 768 dimensions, take 2.3 GB.
 Ten times that is probably too large for your GPU: the fix is either `device="cpu"`, or pooling (see below).
 
 One thing to add: the `"angular"` and `"cosine"` distances L2-normalize the dataset **in place** and append a
-singularity column, so the tensor is rewritten one dimension wider.
+singularity column. Datasets built by [`Dataset.from_item`][fastabx.Dataset.from_item] keep room for this column. For
+the other constructors the tensor is copied one dimension wider, which temporarily doubles its memory.
 
 ## While scoring
 
@@ -33,7 +35,7 @@ together, so each pair of sequences is compared once instead of once per cell it
 **On GPU, small groups** are scored many at a time. A subsampled triphone task has hundreds of thousands of groups of a few
 pairs each, and launching the computation of each one would cost much more than the computation itself. The pairs of
 many groups are listed together, sorted by length, and compared in blocks of at most `FASTABX_MAX_LATTICE_ELEMENTS`
-frame distances, `FASTABX_GATHER_CHUNK_ROWS` pairs and `FASTABX_MAX_SCORE_CHUNK_ROWS` pairs.
+frame distances, 65536 frames, `FASTABX_GATHER_CHUNK_ROWS` pairs and `FASTABX_MAX_SCORE_CHUNK_ROWS` pairs.
 This applies to the groups of at most 1024 pairs, with a built-in distance and without
 [`Constraints`][fastabx.Constraints].
 

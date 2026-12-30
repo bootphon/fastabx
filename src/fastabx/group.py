@@ -35,6 +35,10 @@ CONSTRAINED_COUNT_CHUNK = 2**24
 # MKL (as on macOS), where ``torch.bmm`` is slow: every group is scored one by one.
 MAX_PAIRS_IN_SMALL_GROUP = {"cuda": 1024}
 
+# Number of frames, padding included, gathered at once when scoring many small groups: they take more memory than the
+# frame lattice. With 768 dimensions in float32, this is 200 MB.
+MAX_PAIRED_FRAMES = 2**16
+
 # Number of pairs of small groups that are listed at once. Each one costs a few dozen bytes of indices.
 PAIRS_CHUNK = 2**20
 
@@ -501,15 +505,21 @@ def pair_blocks(x_lengths: np.ndarray, target_lengths: np.ndarray) -> Generator[
     """Split pairs sorted by target length, then by X length, into the ``[start, stop[`` blocks compared at once.
 
     The targets of a block all have the same length. It has at most :py:func:`.gather_chunk_rows` and
-    :py:func:`.max_score_chunk_rows` pairs, and at most :py:func:`.max_lattice_elements` elements once padded.
+    :py:func:`.max_score_chunk_rows` pairs. Once padded, it has at most ``MAX_PAIRED_FRAMES`` frames, and
+    :py:func:`.max_lattice_elements` elements in its lattice.
     """
     max_rows, max_elements = min(gather_chunk_rows(), max_score_chunk_rows()), max_lattice_elements()
     starts = np.flatnonzero(np.diff(target_lengths, prepend=-1)).tolist()
     for first, last in zip(starts, [*starts[1:], len(target_lengths)], strict=True):
         stop = last
         while stop > first:  # Backwards: the last X is the longest of the block, so it gives the padded length.
-            elements_per_pair = int(x_lengths[stop - 1]) * int(target_lengths[first])
-            start = max(first, stop - max(1, min(max_rows, max_elements // elements_per_pair)))
+            x_length, target_length = int(x_lengths[stop - 1]), int(target_lengths[first])
+            rows = min(
+                max_rows,
+                max_elements // (x_length * target_length),
+                MAX_PAIRED_FRAMES // (x_length + target_length),
+            )
+            start = max(first, stop - max(1, rows))
             yield start, stop
             stop = start
 

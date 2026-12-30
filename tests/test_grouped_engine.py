@@ -25,6 +25,7 @@ from fastabx.group import (
     find_groups,
     group_cells,
     grouped_contributions,
+    pair_blocks,
     score_small_groups,
     split_groups,
 )
@@ -563,3 +564,31 @@ def test_custom_distance_and_constraints_are_scored_one_by_one(
     small, _ = split_groups(task, distance_function("euclidean"))
     assert len(small) > 0
     assert list(score_small_groups(task, small, custom, alignment=dtw_batch)) == []
+
+
+@pytest.mark.parametrize("max_frames", [1, 25, 2**16])
+def test_scores_do_not_depend_on_the_number_of_frames_gathered(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, max_frames: int
+) -> None:
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME)
+    monkeypatch.setattr("fastabx.group.MAX_PAIRED_FRAMES", max_frames)
+    task = Task(_sequence_dataset("euclidean", device), on="phone", by=["context"], across=["speaker"])
+    scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
+    assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+
+
+def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FASTABX_MAX_LATTICE_ELEMENTS", "60")
+    monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "7")
+    monkeypatch.setattr("fastabx.group.MAX_PAIRED_FRAMES", 40)
+    rng = np.random.default_rng(0)
+    x, target = rng.integers(1, 9, 300), rng.integers(1, 9, 300)
+    order = np.lexsort((x, target))
+    x, target = x[order], target[order]
+    blocks = sorted(pair_blocks(x, target))
+    assert [start for start, _ in blocks] == [0, *(stop for _, stop in blocks[:-1])]
+    assert blocks[-1][1] == 300
+    for start, stop in blocks:
+        rows, s1, s2 = stop - start, x[start:stop].max(), target[start]
+        assert (target[start:stop] == s2).all()
+        assert rows == 1 or (rows <= 7 and rows * s1 * s2 <= 60 and rows * (s1 + s2) <= 40)

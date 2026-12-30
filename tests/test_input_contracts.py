@@ -421,10 +421,10 @@ def test_feature_files_with_different_dtypes_need_an_explicit_dtype(device: torc
     files = {"f1": torch.zeros(10, 2, dtype=torch.float32), "f2": torch.zeros(10, 2, dtype=torch.float64)}
     with pytest.raises(InvalidFeaturesError, match="dtype"):
         load_data_from_item(files, labels, 50, lambda x: x, "#file", "onset", "offset", device, progress=False)
-    _, data = load_data_from_item(
+    accessor = load_data_from_item(
         files, labels, 50, lambda x: x, "#file", "onset", "offset", device, dtype=torch.float64, progress=False
     )
-    assert data.dtype == torch.float64
+    assert accessor.data.dtype == torch.float64
 
 
 def _load_frames(
@@ -448,7 +448,8 @@ def _load_frames(
     )
     args = ("#file", "onset", "offset", device)
     if loader == "item":
-        return load_data_from_item(files, labels, 50, lambda x: x, *args, dtype=dtype, progress=False)
+        accessor = load_data_from_item(files, labels, 50, lambda x: x, *args, dtype=dtype, progress=False)
+        return accessor.indices, accessor.data
     times = {f: (torch.arange(len(x), dtype=torch.float64) + 0.5) / 50 for f, x in files.items()}
     return load_data_from_item_with_times(
         files, times, labels, lambda x: x, lambda x: x, *args, dtype=dtype, progress=False
@@ -461,7 +462,8 @@ def test_items_covering_part_of_their_files_are_loaded_exactly(loader: str, devi
     # Interleaved files, unsorted and overlapping items, and frames outside every item.
     bounds = [("f2", 50, 60), ("f1", 70, 75), ("f1", 10, 20), ("f2", 0, 5), ("f1", 15, 30), ("f1", 99, 100)]
     indices, data = _load_frames(loader, files, bounds, device=device)
-    assert data.size(0) == sum(end - start for _, start, end in bounds)
+    shared = 5 if loader == "item" else 0  # Frames of f1 that belong to two items, which `from_item` stores once
+    assert data.size(0) == sum(end - start for _, start, end in bounds) - shared
     for i, (fileid, start, end) in enumerate(bounds):
         left, right = indices[i]
         assert torch.equal(data[left:right].cpu(), files[fileid][start:end])

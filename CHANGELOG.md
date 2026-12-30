@@ -20,6 +20,10 @@ Releases up to and including 0.8.0 predate this file and are documented at
   constraints. On the triphones of LibriSpeech dev-clean with the ZeroSpeech subsampling, on an H100, scoring goes
   from 70 s to 2.6 s across speakers, and from 6.7 s to 0.4 s within speaker. A score may change slightly
   in the rare cells where two distances are equal up to rounding.
+- `Dataset.from_item` and `Dataset.from_item_and_units` store the frames shared by overlapping items once, and keep
+  room for the column added by the angular distance, so that the features are normalized in place. On the triphones
+  of LibriSpeech dev-clean, the peak GPU memory of the ZeroSpeech ABX goes from 11.9 GB to 2.8 GB. `accessor.data` is
+  no longer the concatenation of the items: use `accessor[i]` or `accessor.batched` to read them.
 - `Task` subsamples the cells before attaching their datapoints: 6x faster on the same task, with identical cells.
 - Grouped scoring trims excess chunk padding before computing each group's frame distances.
 - Win/tie counting sorts each row of X-to-A distances and locates every B by binary search, instead of building

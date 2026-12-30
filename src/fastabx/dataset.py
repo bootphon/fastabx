@@ -239,14 +239,63 @@ class InvalidTimesError(ValueError):
 LOADING_BLOCK_BYTES = 2**25
 
 
-class ItemWriter:
-    """Fill the features of a dataset with the frames of its items, file after file, through a block of features.
+@dataclass(frozen=True)
+class SharedFrames:
+    """Which frames of the files are kept in memory, and where the items are among them.
+
+    Items often overlap: each phone belongs to up to three triphones. A frame is stored once, whatever the number of
+    items it belongs to. The frames of a file covered by its items form disjoint ``[start, end[`` runs, and the runs
+    of all the files are stored one after the other.
+
+    :param starts: The start of each run in its file.
+    :param ends: The end of each run in its file.
+    :param per_file: The number of runs of each file.
+    :param item_starts: The start of each item in the stored frames.
+    """
+
+    starts: np.ndarray
+    ends: np.ndarray
+    per_file: np.ndarray
+    item_starts: np.ndarray
+
+    @classmethod
+    def from_items(cls, files: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> Self:
+        """Merge the overlapping or adjacent items of each file.
+
+        :param files: The number of the file of each item, from 0, in increasing order.
+        :param starts: The start of each item in its file, non-negative.
+        :param ends: The end of each item in its file.
+        """
+        order = np.lexsort((starts, files))
+        shift = files[order] * (int(ends.max()) + 1)  # Put the files one after the other, without any contact.
+        sorted_starts, sorted_ends = starts[order] + shift, ends[order] + shift
+        reached = np.maximum.accumulate(sorted_ends)
+        is_first = np.ones(len(order), dtype=bool)
+        is_first[1:] = sorted_starts[1:] > reached[:-1]
+        firsts = np.flatnonzero(is_first)
+        run_starts = sorted_starts[firsts]
+        run_ends = reached[np.append(firsts[1:], len(order)) - 1]
+        lengths = run_ends - run_starts
+        run_of_item = is_first.cumsum() - 1
+        item_starts = np.empty_like(starts)
+        item_starts[order] = (lengths.cumsum() - lengths - run_starts)[run_of_item] + sorted_starts
+        return cls(
+            starts=run_starts - shift[firsts],
+            ends=run_ends - shift[firsts],
+            per_file=np.bincount(files[order][firsts]),
+            item_starts=item_starts,
+        )
+
+
+class FrameWriter:
+    """Fill the features of a dataset with some frames of each file, file after file, through a block of features.
 
     Files are first copied one after the other in a block, of at least ``LOADING_BLOCK_BYTES``. Once it is full, it
-    is checked, moved to the device, and all its items are gathered at once. This is much cheaper than doing it for
-    every file, or every item. The output is allocated when the first file gives the feature dimension and dtype.
+    is checked, moved to the device, and all its frames to keep are gathered at once. This is much cheaper than doing
+    it for every file. The output is allocated when the first file gives the feature dimension and dtype. If it is of
+    floating-point dtype, it has one more column, for :py:meth:`.InMemoryAccessor.normalize_`.
 
-    :param total: The total number of frames of all the items.
+    :param total: The total number of frames to keep.
     :param device: The device of the output.
     :param dtype: The dtype of the output, or ``None`` to keep the one of the features.
     """
@@ -255,26 +304,25 @@ class ItemWriter:
         self.total = total
         self.device = device
         self.dtype = dtype
-        self.data: torch.Tensor | None = None
+        self.data: torch.Tensor | None = None  # The features, without the additional column
+        self._storage: torch.Tensor | None = None
         self._written = 0  # Number of frames of ``data`` already written
         self._block: torch.Tensor | None = None
         self._used = 0  # Number of frames of the block already used
         self._files: list[tuple[str, int, int]] = []  # Identifier and [start, end[ frontiers in the block
-        self._starts: list[np.ndarray] = []  # Frontiers of the items in the block, one array per file
+        self._starts: list[np.ndarray] = []  # Frontiers in the block of the runs of frames to keep, one array per file
         self._ends: list[np.ndarray] = []
 
-    def add(self, fileid: str, features: torch.Tensor, starts: list[int], ends: list[int]) -> None:
-        """Add the ``[start, end[`` items of a file. They follow the ones of the previous files in the output."""
+    def add(self, fileid: str, features: torch.Tensor, starts: np.ndarray, ends: np.ndarray) -> None:
+        """Add the ``[start, end[`` runs of frames of a file, after the ones of the previous files in the output."""
         features = features.detach()
         verify_feature_shape(features, None if self.data is None else self.data.size(1))
         size = features.size(0)
-        for start, end in zip(starts, ends, strict=True):
-            if start < 0 or end > size:
-                raise FeaturesSizeError(fileid, start, end, size)
         if self.data is None:
-            self.data = torch.empty(
-                (self.total, features.size(1)), dtype=self.dtype or features.dtype, device=self.device
-            )
+            dtype = self.dtype or features.dtype
+            columns = features.size(1) + int(dtype.is_floating_point)
+            self._storage = torch.empty((self.total, columns), dtype=dtype, device=self.device)
+            self.data = self._storage[:, : features.size(1)]
         elif self.dtype is None and features.dtype != self.data.dtype:
             msg = (
                 f"The features of file {fileid!r} have dtype {features.dtype}, but the previous files have "
@@ -284,8 +332,8 @@ class ItemWriter:
         block = self._reserve(features)
         block[self._used : self._used + size] = features
         self._files.append((fileid, self._used, self._used + size))
-        self._starts.append(np.asarray(starts, dtype=np.int64) + self._used)
-        self._ends.append(np.asarray(ends, dtype=np.int64) + self._used)
+        self._starts.append(starts + self._used)
+        self._ends.append(ends + self._used)
         self._used += size
 
     def _reserve(self, features: torch.Tensor) -> torch.Tensor:
@@ -303,7 +351,7 @@ class ItemWriter:
         return self._block
 
     def flush(self) -> None:
-        """Write the items of the block to the output, and empty the block."""
+        """Write the frames to keep of the block to the output, and empty the block."""
         if self._block is None or self.data is None or not self._files:
             return
         block = self._block[: self._used].to(self.device)
@@ -314,10 +362,19 @@ class ItemWriter:
         starts, lengths = np.concatenate(self._starts), np.concatenate(self._ends) - np.concatenate(self._starts)
         count = int(lengths.sum())
         frames = np.repeat(starts - (lengths.cumsum() - lengths), lengths) + np.arange(count)
-        out = self.data[self._written : self._written + count]
-        torch.index_select(block, 0, torch.from_numpy(frames).to(self.device), out=out)
+        kept = block.index_select(0, torch.from_numpy(frames).to(self.device))
+        self.data[self._written : self._written + count] = kept
         self._written += count
         self._files, self._starts, self._ends, self._used = [], [], [], 0
+
+    def accessor(self, indices: dict[int, tuple[int, int]]) -> InMemoryAccessor:
+        """Finish writing, and return an accessor to the items at the given frontiers in the output."""
+        self.flush()
+        if self.data is None or self._storage is None:
+            raise EmptyDatasetError
+        if self._storage.size(1) == self.data.size(1):
+            return InMemoryAccessor(indices, self.data, self.device)
+        return InMemoryAccessor._from_storage(indices, self._storage, self.device)  # ruff: ignore[private-member-access]
 
     def _verify_finite(self, block: torch.Tensor) -> None:
         """Raise an error that names the first file of the block with non-finite features, if there is one."""
@@ -340,38 +397,50 @@ def load_data_from_item[T](
     *,
     dtype: torch.dtype | None = None,
     progress: bool = True,
-) -> tuple[dict[int, tuple[int, int]], torch.Tensor]:
-    """Load all data in memory on ``device``. Return a dictionary of indices and a tensor of data.
+) -> InMemoryAccessor:
+    """Load all data in memory on ``device``.
 
-    The output tensor is allocated once, and filled by an :py:class:`ItemWriter`: besides it, only one file and one
-    block of files are held.
+    Only the frames that belong to an item are kept, once each (see :py:class:`SharedFrames`). The output tensor is
+    allocated once, and filled by a :py:class:`FrameWriter`: besides it, only one file and one block of files are held.
     """
     verify_intervals(labels, onset_col, offset_col)
     metadata = labels[[file_col, onset_col, offset_col]].with_row_index()
     frontiers = item_frontiers(frequency, onset_col, offset_col)
     lazy = metadata.lazy().sort(file_col, maintain_order=True).with_columns(*frontiers)
     empty = lazy.filter(pl.col("end") <= pl.col("start")).sort("index").select(file_col, onset_col, offset_col)
-    indices_lazy = lazy.select("left", "right", "index").sort("index").select("left", "right")
+    items = lazy.select("index", "start", "end", file=pl.col(file_col).rle_id())
     by_file_lazy = lazy.select(file_col, "start", "end").group_by(file_col, maintain_order=True).agg("start", "end")
-    empty, indices, by_file = pl.collect_all([empty, indices_lazy, by_file_lazy])
+    empty, items, by_file = pl.collect_all([empty, items, by_file_lazy])
     if not empty.is_empty():
         raise EmptyFeaturesError(empty)
 
-    total = int(indices["right"].max())  # ty: ignore[invalid-argument-type]
-    writer = ItemWriter(total, device, dtype)
-    for fileid, starts, ends in tqdm(
+    index, item_starts, item_ends, files = (
+        items[name].to_numpy().astype(np.int64) for name in ("index", "start", "end", "file")
+    )
+    frames = SharedFrames.from_items(files, item_starts, item_ends)
+    last_runs = frames.per_file.cumsum().tolist()
+    writer = FrameWriter(int((frames.ends - frames.starts).sum()), device, dtype)
+    progress_bar = tqdm(
         by_file.iter_rows(),
         desc="Building dataset",
         total=len(by_file),
         disable=hide_progress(progress=progress),
-    ):
+    )
+    for (fileid, starts, ends), first_run, last_run in zip(progress_bar, [0, *last_runs[:-1]], last_runs, strict=True):
         try:
             source = mapping[fileid]
         except KeyError as error:
             raise missing_files_error(set(mapping), set(by_file[file_col].unique())) from error
-        writer.add(fileid, feature_maker(source), starts, ends)
-    writer.flush()
-    return dict(enumerate(indices.rows())), writer.data  # ty: ignore[invalid-return-type]
+        features = feature_maker(source)
+        verify_feature_shape(features)
+        for start, end in zip(starts, ends, strict=True):
+            if end > features.size(0):
+                raise FeaturesSizeError(fileid, start, end, features.size(0))
+        writer.add(fileid, features, frames.starts[first_run:last_run], frames.ends[first_run:last_run])
+    lefts = np.empty_like(item_starts)
+    lengths = np.empty_like(item_starts)
+    lefts[index], lengths[index] = frames.item_starts, item_ends - item_starts
+    return writer.accessor(dict(enumerate(zip(lefts.tolist(), (lefts + lengths).tolist(), strict=True))))
 
 
 class TimesArrayDimensionError(ValueError):
@@ -534,7 +603,7 @@ class Dataset:
         labels = read_labels(item, file_col, onset_col, offset_col)
         paths = find_all_files(root, extension)
         resolved = resolve_device(device)
-        indices, data = load_data_from_item(
+        accessor = load_data_from_item(
             paths,
             labels,
             frequency,
@@ -546,7 +615,7 @@ class Dataset:
             dtype=dtype,
             progress=progress,
         )
-        return cls(labels=labels, accessor=InMemoryAccessor(indices, data, resolved))
+        return cls(labels=labels, accessor=accessor)
 
     @classmethod
     def from_item_with_times(
@@ -664,7 +733,7 @@ class Dataset:
 
         mapping: dict[str, int] = dict(zip(units_df[audio_key], range(len(units_df)), strict=True))
         resolved = resolve_device(device)
-        indices, data = load_data_from_item(
+        accessor = load_data_from_item(
             mapping,
             labels,
             frequency,
@@ -676,7 +745,7 @@ class Dataset:
             dtype=dtype,
             progress=progress,
         )
-        return cls(labels=labels, accessor=InMemoryAccessor(indices, data, resolved))
+        return cls(labels=labels, accessor=accessor)
 
     @classmethod
     def from_dataframe(
