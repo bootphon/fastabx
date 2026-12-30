@@ -515,6 +515,7 @@ def test_identical_distance_rejects_several_dimensions(device: torch.device) -> 
         score_task(Task(dataset, on="phone"), distance_function("identical"), alignment=dtw_batch)
 
 
+@pytest.mark.usefixtures("engine")
 def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) -> None:
     """A custom accessor only has to implement ``lengths`` and ``batched``, called with what they document."""
     inner = _sequence_dataset("euclidean", device).accessor
@@ -541,7 +542,17 @@ def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) 
     assert score_task(Task(custom, on="phone"), distance_function("euclidean"), alignment=dtw_batch) == expected
 
 
-def test_custom_distance_and_constraints_are_scored_one_by_one(tiny_dataset: Dataset) -> None:
+def test_groups_are_scored_one_by_one_on_cpu(tiny_dataset: Dataset, device: torch.device) -> None:
+    """Scoring many groups at a time is slower on CPU, especially with few threads."""
+    small, large = split_groups(Task(tiny_dataset, on="phone"), distance_function("euclidean"))
+    assert (len(small) == 0) == (device.type == "cpu")
+    assert (len(large) == 0) == (device.type == "cuda")
+
+
+def test_custom_distance_and_constraints_are_scored_one_by_one(
+    monkeypatch: pytest.MonkeyPatch, tiny_dataset: Dataset
+) -> None:
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME)
     task = Task(tiny_dataset, on="phone")
 
     def custom(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:

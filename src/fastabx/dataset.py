@@ -236,7 +236,7 @@ class InvalidTimesError(ValueError):
 
 
 # Size of the blocks of features that are checked, moved to the device and sliced at once when loading a dataset.
-LOADING_BLOCK_BYTES = 2**28
+LOADING_BLOCK_BYTES = 2**25
 
 
 class ItemWriter:

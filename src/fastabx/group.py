@@ -1,8 +1,8 @@
 """Grouped scoring engine: gather cells sharing the same (X, A) and reduce their distances to per-cell scores.
 
-Small groups are scored many at a time, from a flat list of their (x, target) pairs (:py:func:`score_small_groups`).
-Large ones, and all of them with constraints or a custom distance, are scored one by one (:py:func:`group_cells` and
-:py:class:`GroupReducer`).
+On GPU, small groups are scored many at a time, from a flat list of their (x, target) pairs
+(:py:func:`score_small_groups`). The others, and all of them on CPU, with constraints or with a custom distance, are
+scored one by one (:py:func:`group_cells` and :py:class:`GroupReducer`).
 """
 
 import math
@@ -28,11 +28,12 @@ __all__ = []
 # boolean temporaries (its validity and two comparisons), so this bounds that step whatever the size of the group.
 CONSTRAINED_COUNT_CHUNK = 2**24
 
-# Groups with at most this many (x, target) pairs are scored many at a time, from one flat list of pairs. Launching
-# the computation of such a small group costs more than the computation itself. Larger groups are scored one by one:
-# comparing all their X to all their targets at once reads each sequence once, instead of once per pair. The
-# overhead of a launch is higher on GPU, so larger groups still benefit from it there.
-MAX_PAIRS_IN_SMALL_GROUP = {"cpu": 256, "cuda": 1024}
+# On each type of device, groups with at most this many (x, target) pairs are scored many at a time, from one flat list
+# of pairs. Launching the computation of such a small group on a GPU costs more than the computation itself. Larger
+# groups are scored one by one: comparing all their X to all their targets at once reads each sequence once, instead of
+# once per pair. On CPU a launch is cheap and those repeated reads dominate, all the more with few threads or without
+# MKL (as on macOS), where ``torch.bmm`` is slow: every group is scored one by one.
+MAX_PAIRS_IN_SMALL_GROUP = {"cuda": 1024}
 
 # Number of pairs of small groups that are listed at once. Each one costs a few dozen bytes of indices.
 PAIRS_CHUNK = 2**20
@@ -570,7 +571,7 @@ def split_groups(
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Split the groups of a task between those scored many at a time, and those scored one by one.
 
-    Only small groups, without constraints and with a built-in distance, are scored many at a time: a custom
+    Only small groups on GPU, without constraints and with a built-in distance, are scored many at a time: a custom
     :py:class:`.Distance` compares two whole batches, not pairs.
     """
     groups = find_groups(task.cells)

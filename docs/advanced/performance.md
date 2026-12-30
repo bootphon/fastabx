@@ -30,15 +30,16 @@ singularity column, so the tensor is rewritten one dimension wider.
 Cells are not scored one by one. Cells that share the same X and A sets are gathered into a group and scored
 together, so each pair of sequences is compared once instead of once per cell it appears in.
 
-**Small groups** are scored many at a time. A subsampled triphone task has hundreds of thousands of groups of a few
+**On GPU, small groups** are scored many at a time. A subsampled triphone task has hundreds of thousands of groups of a few
 pairs each, and launching the computation of each one would cost much more than the computation itself. The pairs of
 many groups are listed together, sorted by length, and compared in blocks of at most `FASTABX_MAX_LATTICE_ELEMENTS`
 frame distances, `FASTABX_GATHER_CHUNK_ROWS` pairs and `FASTABX_MAX_SCORE_CHUNK_ROWS` pairs.
-This applies to the groups of at most 1024 pairs on GPU and 256 on CPU, with a built-in distance and without
+This applies to the groups of at most 1024 pairs, with a built-in distance and without
 [`Constraints`][fastabx.Constraints].
 
-**The other groups** are scored one by one: the large ones, and all of them with constraints or a custom distance.
-On a task made of many small cells, a custom distance is therefore much slower than a built-in one. A group with
+**The other groups** are scored one by one: the large ones, and all of them on CPU, with constraints or with a
+custom distance. On a GPU and a task made of many small cells, a custom distance is therefore much slower than a
+built-in one. A group with
 `nx` X, `na` A and `nb` B in total goes through three steps.
 
 **Gathering.** The rows of many small groups are read and padded in a single call to the accessor, up to
