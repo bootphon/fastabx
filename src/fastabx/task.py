@@ -4,9 +4,9 @@ from collections.abc import Generator
 
 import polars as pl
 
-from fastabx.cell import Cell, cell_description, cell_header, cells_on_by, cells_on_by_across
+from fastabx.cell import Cell, cell_description, cell_header, cell_indices_on_by, cell_indices_on_by_across
 from fastabx.dataset import Dataset
-from fastabx.subsample import Subsampler
+from fastabx.subsample import Subsampler, subsample_cell_indices
 from fastabx.verify import (
     InputTypeError,
     verify_conditions_exist,
@@ -28,11 +28,16 @@ def task_cells(
 ) -> pl.DataFrame:
     """Build cells from the dataset and the task conditions."""
     if across:
-        cells = cells_on_by_across(dataset.labels.lazy(), on, by, across)
+        indices = cell_indices_on_by_across(dataset.labels.lazy(), on, by, across)
     else:
-        cells = cells_on_by(dataset.labels.lazy(), on, by)
-    if subsampler is not None:
-        cells = subsampler(cells, with_across=bool(across))
+        indices = cell_indices_on_by(dataset.labels.lazy(), on, by)
+    if type(subsampler) is Subsampler:
+        max_x_across = subsampler.max_x_across if across else None
+        cells = subsample_cell_indices(indices, subsampler.max_size_group, max_x_across, subsampler.seed).attach()
+    else:
+        cells = indices.attach()
+        if subsampler is not None:  # A subclass may override how the complete cells are subsampled.
+            cells = subsampler(cells, with_across=bool(across))
     return cells.with_columns(
         description=cell_description(on, by, across),
         header=cell_header(on, by, across),

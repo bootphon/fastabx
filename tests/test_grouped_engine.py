@@ -17,14 +17,32 @@ import torch
 from torch.testing import assert_close
 from torchdtw import dtw_batch
 
-from fastabx import Dataset, InMemoryAccessor, Task
+from fastabx import Batch, Dataset, InMemoryAccessor, Task
 from fastabx.constraints import constraints_all_different
-from fastabx.distance import DistanceName, abx_on_cell, distance_function
-from fastabx.group import GroupReducer, group_cells, grouped_contributions
+from fastabx.distance import DistanceName, IdenticalDistanceDimensionError, abx_on_cell, distance_function
+from fastabx.group import (
+    GroupReducer,
+    find_groups,
+    group_cells,
+    grouped_contributions,
+    score_small_groups,
+    split_groups,
+)
 from fastabx.score import score_task
 from fastabx.utils import prefetch
+from fastabx.verify import NaNDistanceError
 
 POOLED_DISTANCES: list[DistanceName] = ["euclidean", "cosine", "kl_symmetric", "identical"]
+
+
+ONE_BY_ONE = {"cpu": 0, "cuda": 0}
+MANY_AT_A_TIME = {"cpu": 2**60, "cuda": 2**60}
+
+
+@pytest.fixture(params=[ONE_BY_ONE, MANY_AT_A_TIME], ids=["one-by-one", "many"])
+def engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Score every unconstrained group with a built-in distance one by one, or many at a time."""
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", request.param)
 
 
 def _normalize_for_distance(features: np.ndarray, distance: DistanceName) -> np.ndarray:
@@ -50,6 +68,7 @@ def _dataset_for_distance(distance: DistanceName, *, with_across: bool = True) -
     return Dataset.from_numpy(features, labels)
 
 
+@pytest.mark.usefixtures("engine")
 @pytest.mark.parametrize("distance", POOLED_DISTANCES)
 @pytest.mark.parametrize("with_across", [False, True])
 def test_score_task_matches_abx_on_cell(distance: DistanceName, *, with_across: bool) -> None:
@@ -109,6 +128,7 @@ def test_grouped_contributions_partial_mask_matches_hand_computed() -> None:
     torch.testing.assert_close(got * 0.5, expected)  # Counts are doubled to stay exact integers.
 
 
+@pytest.mark.usefixtures("engine")
 def test_max_score_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
     """Forcing tiny score-chunk rows must not change the output of score_task."""
     dataset = _dataset_for_distance("euclidean")
@@ -120,6 +140,7 @@ def test_max_score_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> Non
     assert baseline_sizes == chunked_sizes
 
 
+@pytest.mark.usefixtures("engine")
 def test_gather_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
@@ -130,6 +151,7 @@ def test_gather_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_reduction_flush_cols_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", ONE_BY_ONE)
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     baseline_scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
@@ -345,6 +367,7 @@ def _sequence_dataset(distance: DistanceName, device: torch.device) -> Dataset:
     return dataset
 
 
+@pytest.mark.usefixtures("engine")
 @pytest.mark.parametrize("distance", ["euclidean", "angular", "kl_symmetric"])
 def test_symmetric_groups_with_dtw_match_abx_on_cell(distance: DistanceName, device: torch.device) -> None:
     """Within-condition groups of variable-length sequences, aligned with DTW, match the per-cell scores exactly."""
@@ -366,6 +389,7 @@ def _scores_with(
             monkeypatch.delenv(name)
 
 
+@pytest.mark.usefixtures("engine")
 @pytest.mark.parametrize("fixture", ["seq_dataset", "tiny_dataset"])
 @pytest.mark.parametrize("across", [False, True])
 @pytest.mark.parametrize("constrained", [False, True])
@@ -400,6 +424,7 @@ def test_scoring_is_invariant_to_memory_bounds(
         assert any(size is not None and size > 0 for size in expected[1])
 
 
+@pytest.mark.usefixtures("engine")
 def test_groups_of_different_lengths_gathered_together_match_per_cell(device: torch.device) -> None:
     """A shorter group sliced out of a longer batched gather is trimmed to its own length, without changing it."""
     rng = np.random.default_rng(4)
@@ -416,3 +441,114 @@ def test_groups_of_different_lengths_gathered_together_match_per_cell(device: to
     task = Task(Dataset(pl.DataFrame({"phone": phones, "speaker": speakers}), accessor), on="phone", by=["speaker"])
     scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+
+
+@pytest.mark.parametrize("share", ["none", "half", "all"])
+@pytest.mark.parametrize("pairs_chunk", [1, 50, 2**20])
+@pytest.mark.parametrize("across", [False, True])
+def test_scores_do_not_depend_on_how_groups_are_split(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, share: str, pairs_chunk: int, *, across: bool
+) -> None:
+    """Large and small groups are written at the right positions, whatever their mix and the number of chunks."""
+    monkeypatch.setattr("fastabx.group.PAIRS_CHUNK", pairs_chunk)
+    # Drop some items, so that the groups have different sizes.
+    dataset = _sequence_dataset("euclidean", device)
+    keep = [i for i in range(48) if i % 7 and i not in {0, 6, 12, 18}]
+    assert isinstance(dataset.accessor, InMemoryAccessor)
+    indices = {new: dataset.accessor.indices[old] for new, old in enumerate(keep)}
+    dataset = Dataset(dataset.labels[keep], InMemoryAccessor(indices, dataset.accessor.data, device))
+    task = Task(dataset, on="phone", by=["context"], across=["speaker"] if across else None)
+    max_pairs = {"none": 0, "half": find_groups(task.cells)["pairs"].median(), "all": 2**60}[share]
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", {device.type: max_pairs})
+    small, large = split_groups(task, distance_function("euclidean"))
+    assert (len(small) > 0) == (share != "none")
+    assert (len(large) > 0) == (share != "all")
+    scores, sizes = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
+    assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+    assert sizes == [len(cell) for cell in task]
+
+
+def test_ties_and_infinite_distances_are_counted_like_one_by_one(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device
+) -> None:
+    """Many equal distances, and an infinite one tied with the excluded diagonal, get the same count."""
+    values = [0.0, 0.0, 1.0, 1.0, 1e30, 0.0, 1.0, -1.0, 1e30, 2.0]
+    phones = ["a"] * 5 + ["b"] * 5
+    features = np.array(values, dtype=np.float32)[:, None]
+    task = Task(Dataset.from_numpy(features, {"phone": phones}, device=device), on="phone")
+    results = []
+    for engine in (ONE_BY_ONE, MANY_AT_A_TIME):
+        monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", engine)
+        results.append(score_task(task, distance_function("euclidean"), alignment=dtw_batch))
+    assert results[0] == results[1]
+    assert results[0][0] == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+
+
+@pytest.mark.usefixtures("engine")
+def test_custom_alignment_gets_valid_lattices_and_keeps_its_precision(device: torch.device) -> None:
+    """The alignment sees lengths that match its lattice, and differences below float32 precision still count."""
+
+    def alignment(cost: torch.Tensor, sx: torch.Tensor, sy: torch.Tensor, *, symmetric: bool) -> torch.Tensor:
+        assert cost.shape[:2] == (len(sx), len(sy))
+        assert int(sx.max()) <= cost.size(2)
+        assert int(sy.max()) <= cost.size(3)
+        return 1 + dtw_batch(cost, sx, sy, symmetric=symmetric).double() * 1e-9
+
+    task = Task(_sequence_dataset("euclidean", device), on="phone", by=["context"], across=["speaker"])
+    scores, _ = score_task(task, distance_function("euclidean"), alignment=alignment)
+    expected, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
+    assert scores == expected
+
+
+@pytest.mark.usefixtures("engine")
+def test_nan_distance_is_rejected(device: torch.device) -> None:
+    features = np.array([[0.5, 0.5], [0.2, 0.8], [-3.0, 4.0], [0.1, 0.9]], dtype=np.float32)
+    task = Task(Dataset.from_numpy(features, {"phone": ["a", "a", "b", "b"]}, device=device), on="phone")
+    with pytest.raises(NaNDistanceError):
+        score_task(task, distance_function("kl_symmetric"), alignment=dtw_batch)
+
+
+@pytest.mark.usefixtures("engine")
+def test_identical_distance_rejects_several_dimensions(device: torch.device) -> None:
+    dataset = Dataset.from_numpy(np.zeros((4, 2), dtype=np.float32), {"phone": ["a", "a", "b", "b"]}, device=device)
+    with pytest.raises(IdenticalDistanceDimensionError):
+        score_task(Task(dataset, on="phone"), distance_function("identical"), alignment=dtw_batch)
+
+
+def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) -> None:
+    """A custom accessor only has to implement ``lengths`` and ``batched``, called with what they document."""
+    inner = _sequence_dataset("euclidean", device).accessor
+
+    class MinimalAccessor:
+        def __init__(self) -> None:
+            self.inner = inner
+            self.device = device
+            self.is_normalized = False
+
+        def __len__(self) -> int:
+            return len(self.inner)
+
+        def lengths(self, indices: list[int]) -> np.ndarray:
+            assert isinstance(indices, list)
+            return self.inner.lengths(indices)
+
+        def batched(self, indices: object) -> Batch:
+            return self.inner.batched(np.asarray(indices))
+
+    dataset = _sequence_dataset("euclidean", device)
+    expected = score_task(Task(dataset, on="phone"), distance_function("euclidean"), alignment=dtw_batch)
+    custom = Dataset(dataset.labels, MinimalAccessor())  # ty: ignore[invalid-argument-type]
+    assert score_task(Task(custom, on="phone"), distance_function("euclidean"), alignment=dtw_batch) == expected
+
+
+def test_custom_distance_and_constraints_are_scored_one_by_one(tiny_dataset: Dataset) -> None:
+    task = Task(tiny_dataset, on="phone")
+
+    def custom(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        return distance_function("euclidean")(x, y)
+
+    assert len(split_groups(task, custom)[0]) == 0
+    assert len(split_groups(task, distance_function("euclidean"), constraints=[])[0]) == 0
+    small, _ = split_groups(task, distance_function("euclidean"))
+    assert len(small) > 0
+    assert list(score_small_groups(task, small, custom, alignment=dtw_batch)) == []

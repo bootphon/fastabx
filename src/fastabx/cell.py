@@ -57,11 +57,31 @@ class Cell:
         return "Cell(\n\t" + ")\n\t".join(self.description.split("), ")) + "\n)"
 
 
-def cells_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> pl.LazyFrame:
-    """Generate the cells for the ABX task given 'on' and 'by' conditions.
+@dataclass(frozen=True)
+class CellIndices:
+    """The cells of a task, before the datapoint indices of A, B and X are attached to them.
 
-    The 'by' condition is optional, the function still works if 'by' is an empty list.
+    A list of datapoints appears in many cells. Until :py:meth:`attach`, cells only refer to it by its number, so
+    they are cheap to filter, sort and subsample.
+
+    :param cells: The cells, with the ``__lookup``, ``__lookup_b`` and ``__lookup_x`` numbers of their A, B and X.
+    :param lookup: The ``index`` list of datapoints of each ``__lookup`` number.
     """
+
+    cells: pl.LazyFrame
+    lookup: pl.LazyFrame
+
+    def attach(self) -> pl.LazyFrame:
+        """Return the cells with their ``index_a``, ``index_b`` and ``index_x`` lists."""
+        cells = self.cells
+        for number, name in (("__lookup", "index_a"), ("__lookup_b", "index_b"), ("__lookup_x", "index_x")):
+            lists = self.lookup.rename({"__lookup": number, "index": name})
+            cells = cells.join(lists, on=number, how="left", maintain_order="left")
+        return cells.select(cs.exclude("__lookup", "__lookup_b", "__lookup_x"))
+
+
+def cell_indices_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> CellIndices:
+    """Generate the cells for the ABX task given 'on' and 'by' conditions, without their datapoints."""
     df = (
         df.select([on, *by])
         .with_row_index()
@@ -70,25 +90,23 @@ def cells_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> pl.LazyFrame:
         .with_columns(len=pl.col("index").list.len())
         .with_row_index(name="__lookup")
     )
-    lookup = df.select("__lookup", "index")
     cells = df.select(cs.exclude("index"))
     cells = (
         cells.join(cells, on=by or None, suffix="_b", how="inner" if by else "cross")  # A_by == B_by
         .filter(pl.col(on) != pl.col(f"{on}_b"), pl.col("len") >= MIN_A_LEN)  # A_on != B_on,  A_len >= MIN_A_LEN
         .select(cs.exclude(f"{on}_x", "len", "len_b"))
         .sort("__lookup", "__lookup_b")
+        .with_columns(__lookup_x=pl.col("__lookup"))  # X and A are the same set
     )
-    return (
-        cells.join(lookup.rename({"index": "index_a"}), on="__lookup", how="left", maintain_order="left")
-        .join(
-            lookup.rename({"__lookup": "__lookup_b", "index": "index_b"}),
-            on="__lookup_b",
-            how="left",
-            maintain_order="left",
-        )
-        .select(cs.exclude("__lookup", "__lookup_b"))
-        .with_columns(index_x=pl.col("index_a"))
-    )
+    return CellIndices(cells, df.select("__lookup", "index"))
+
+
+def cells_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> pl.LazyFrame:
+    """Generate the cells for the ABX task given 'on' and 'by' conditions.
+
+    The 'by' condition is optional, the function still works if 'by' is an empty list.
+    """
+    return cell_indices_on_by(df, on, by).attach()
 
 
 class NoAcrossError(ValueError):
@@ -98,8 +116,8 @@ class NoAcrossError(ValueError):
         super().__init__("across must be non-empty")
 
 
-def cells_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: list[str]) -> pl.LazyFrame:
-    """Generate the cells for the ABX task given 'on', 'by' and 'across' conditions."""
+def cell_indices_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: list[str]) -> CellIndices:
+    """Generate the cells for the ABX task given 'on', 'by' and 'across' conditions, without their datapoints."""
     if not across:
         raise NoAcrossError
     df = (
@@ -109,36 +127,20 @@ def cells_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: list[st
         .agg(pl.col("index"))
         .with_row_index(name="__lookup")
     )
-    lookup = df.select("__lookup", "index")
     cells = df.select(cs.exclude("index"))
     cells = (
         cells.join(cells, on=by + across, suffix="_b", how="inner")  # A_{by, across} == B_{by, across}
         .filter(pl.col(on) != pl.col(f"{on}_b"))  # A_on != B_on
-        .join(cells, on=by or None, suffix="_x", how="inner" if by else "cross")  # A_by, B_by == X_by
-        .filter(
-            pl.col(on) == pl.col(f"{on}_x"),  # A_on == X_on
-            pl.col(f"{on}_b") != pl.col(f"{on}_x"),  # B_on != X_on
-            *[pl.col(c) != pl.col(f"{c}_x") for c in across],  # A_across, B_across != X_across
-        )
-        .select(cs.exclude(f"{on}_x"))
+        .join(cells, on=[on, *by], suffix="_x", how="inner")  # A_on == X_on (so B_on != X_on), A_by, B_by == X_by
+        .filter(*[pl.col(c) != pl.col(f"{c}_x") for c in across])  # A_across, B_across != X_across
         .sort("__lookup", "__lookup_b", "__lookup_x")
     )
-    return (
-        cells.join(lookup.rename({"index": "index_a"}), on="__lookup", how="left", maintain_order="left")
-        .join(
-            lookup.rename({"__lookup": "__lookup_b", "index": "index_b"}),
-            on="__lookup_b",
-            how="left",
-            maintain_order="left",
-        )
-        .join(
-            lookup.rename({"__lookup": "__lookup_x", "index": "index_x"}),
-            on="__lookup_x",
-            how="left",
-            maintain_order="left",
-        )
-        .select(cs.exclude("__lookup", "__lookup_b", "__lookup_x"))
-    )
+    return CellIndices(cells, df.select("__lookup", "index"))
+
+
+def cells_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: list[str]) -> pl.LazyFrame:
+    """Generate the cells for the ABX task given 'on', 'by' and 'across' conditions."""
+    return cell_indices_on_by_across(df, on, by, across).attach()
 
 
 def cell_description(on: str, by: list[str], across: list[str]) -> pl.Expr:

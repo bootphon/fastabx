@@ -3,7 +3,7 @@
 import polars as pl
 import polars.selectors as cs
 
-from fastabx.cell import INDEX_COLUMNS
+from fastabx.cell import INDEX_COLUMNS, CellIndices
 from fastabx.verify import verify_subsampler_params
 
 __all__ = ["Subsampler"]
@@ -42,6 +42,31 @@ def subsample_across_group(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFra
         .unnest("__group")
         .join(df, on=[*group_cols, *x_cols], how="left", maintain_order="left")
     )
+
+
+def subsample_cell_indices(
+    indices: CellIndices, max_size_group: int | None, max_x_across: int | None, seed: int
+) -> CellIndices:
+    """Subsample cells before their datapoints are attached. Gives the same cells as doing it afterwards.
+
+    An (A, B) pair is identified by its two list numbers, and has one cell per tuple of X conditions, so those tuples
+    are sampled as in :py:func:`subsample_across_group`, without having to deduplicate them nor to join them back.
+    :py:func:`subsample_each_cell` applies the same permutation to all the lists of the same length, so a list of
+    datapoints is subsampled in the same way in every cell. It is enough to do it once per list.
+    """
+    cells, lookup = indices.cells, indices.lookup
+    if max_x_across is not None:
+        sampled = pl.struct(cs.ends_with("_x")).shuffle(seed).head(max_x_across).alias("__group")
+        cells = (
+            cells.group_by("__lookup", "__lookup_b", maintain_order=True)
+            .agg((~cs.ends_with("_x")).first(), sampled)
+            .explode("__group", empty_as_null=False)
+            .unnest("__group")
+        )
+    if max_size_group is not None:
+        shuffled = pl.col("index").explode(empty_as_null=False).shuffle(seed=seed).implode().over("__lookup")
+        lookup = lookup.with_columns(shuffled.list.head(max_size_group))
+    return CellIndices(cells, lookup)
 
 
 class Subsampler:

@@ -16,6 +16,11 @@ Releases up to and including 0.8.0 predate this file and are documented at
 
 ### Changed
 
+- Small groups of cells are scored many at a time instead of one by one, for the built-in distances without
+  constraints. On the triphones of LibriSpeech dev-clean with the ZeroSpeech subsampling, on an H100, scoring goes
+  from 70 s to 2.6 s across speakers, and from 6.7 s to 0.4 s within speaker. A score may change slightly
+  in the rare cells where two distances are equal up to rounding.
+- `Task` subsamples the cells before attaching their datapoints: 6x faster on the same task, with identical cells.
 - Grouped scoring trims excess chunk padding before computing each group's frame distances.
 - Win/tie counting sorts each row of X-to-A distances and locates every B by binary search, instead of building
   every triplet: memory is proportional to the number of pairs of a group, not of its triplets. On a large
@@ -24,8 +29,8 @@ Releases up to and including 0.8.0 predate this file and are documented at
   triplets, instead of materialising a mask of every triplet of the task: 16x faster and 20x less memory on a
   large constrained task. Constraints must be row-wise expressions; aggregations over triplets are not supported.
 - A group larger than `FASTABX_GATHER_CHUNK_ROWS` gathers its targets chunk by chunk as they are compared.
-- `Dataset.from_item` allocates the output once and copies each item into place, holding at most one feature
-  file besides it. Feature files with different dtypes now raise `InvalidFeaturesError` unless `dtype=` is given.
+- `Dataset.from_item` allocates the output once, and checks, moves and slices the features by blocks of 256 MB
+  instead of file by file. It holds at most one block and one feature file besides the output. Feature files with different dtypes now raise `InvalidFeaturesError` unless `dtype=` is given.
 - `Dataset.from_item_with_times` locates each item by binary search in the timestamps, which must now be sorted in
   non-decreasing order (`InvalidTimesError` otherwise).
 - `Dataset.from_numpy` converts the array to a tensor directly instead of through a polars DataFrame, and so accepts
@@ -46,6 +51,7 @@ Releases up to and including 0.8.0 predate this file and are documented at
 
 ### Fixed
 
+- `abx_on_cell` on CUDA could differ from `Score` in the last bit, because of an inexact division.
 - An item file whose onsets (or offsets) are all zero no longer crashes while its times are parsed as decimals.
 - Times written in scientific notation (`5e-05`) are rejected with an `InvalidItemFileError`: the decimal
   parser silently read them as 0.

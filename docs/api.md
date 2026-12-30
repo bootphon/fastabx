@@ -197,7 +197,7 @@ have memory to spare and the cells are small.
   the frame-level distance lattice built at once, `X rows × target rows × X frames × target frames`. Both the
   X and the target side are split to stay under it. Turn down first if you have an out-of-memory error.
 - `FASTABX_MAX_SCORE_CHUNK_ROWS` (default 8192): Maximum number of target rows compared at once when
-  scoring a group of cells, whatever the lattice budget.
+  scoring a group of cells, or of pairs when scoring many small groups at a time, whatever the lattice budget.
 - `FASTABX_GATHER_CHUNK_ROWS` (default 8192): Maximum number of rows gathered and padded in a single
   batched read from the accessor. Several small groups share one read; a group larger than this gathers its X at
   once and its other rows chunk by chunk, as they are compared. [`pool_dataset`][fastabx.pool_dataset] reads at

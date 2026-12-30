@@ -388,3 +388,30 @@ def test_empty_constraints_raise() -> None:
     dataset = _mic_dataset("mic", [0, 1, 2] * 4)
     with pytest.raises(NoConstraintsError, match="No valid column"):
         Score(Task(dataset, on="phone"), "euclidean", progress=False, constraints=[])
+
+
+@pytest.mark.parametrize("across", [None, ["speaker"], ["speaker", "session"]])
+@pytest.mark.parametrize(("max_size_group", "max_x_across"), [(2, None), (None, 2), (3, 2), (None, None), (100, 100)])
+def test_task_subsamples_like_the_complete_cells(
+    across: list[str] | None, max_size_group: int | None, max_x_across: int | None
+) -> None:
+    """``Task`` subsamples before attaching the datapoints; a subclass of ``Subsampler`` gets the complete cells."""
+
+    class CompleteCells(Subsampler):
+        pass
+
+    rng = np.random.default_rng(0)
+    n = 300
+    labels = {
+        "phone": rng.choice(list("abcd"), n).tolist(),
+        "context": rng.choice(["c1", "c2"], n).tolist(),
+        "speaker": rng.choice(["s1", "s2", "s3", "s4"], n).tolist(),
+        "session": rng.choice(["x", "y"], n).tolist(),
+    }
+    dataset = Dataset.from_numpy(np.zeros((n, 1), dtype=np.float32), labels)
+    cells, expected = (
+        Task(dataset, on="phone", by=["context"], across=across, subsampler=cls(max_size_group, max_x_across, 3)).cells
+        for cls in (Subsampler, CompleteCells)
+    )
+    assert cells.equals(expected)
+    assert cells.schema == expected.schema

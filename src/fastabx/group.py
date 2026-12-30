@@ -1,4 +1,9 @@
-"""Grouped scoring engine: gather cells sharing the same (X, A) and reduce their distances to per-cell scores."""
+"""Grouped scoring engine: gather cells sharing the same (X, A) and reduce their distances to per-cell scores.
+
+Small groups are scored many at a time, from a flat list of their (x, target) pairs (:py:func:`score_small_groups`).
+Large ones, and all of them with constraints or a custom distance, are scored one by one (:py:func:`group_cells` and
+:py:class:`GroupReducer`).
+"""
 
 import math
 from collections.abc import Generator
@@ -12,7 +17,7 @@ from torch import Tensor
 from fastabx.accessor import Accessor, Batch
 from fastabx.alignment import Alignment
 from fastabx.constraints import ConstraintMask, Constraints, NoConstraintsError
-from fastabx.distance import Distance, distance_matrix
+from fastabx.distance import Distance, distance_matrix, paired_distance_function
 from fastabx.task import Task
 from fastabx.utils import gather_chunk_rows, max_lattice_elements, max_score_chunk_rows, reduction_flush_cols
 from fastabx.verify import NaNDistanceError
@@ -22,6 +27,15 @@ __all__ = []
 # Number of (x, a, b) triplets compared at once when counting under constraints. Each one costs a few bytes of
 # boolean temporaries (its validity and two comparisons), so this bounds that step whatever the size of the group.
 CONSTRAINED_COUNT_CHUNK = 2**24
+
+# Groups with at most this many (x, target) pairs are scored many at a time, from one flat list of pairs. Launching
+# the computation of such a small group costs more than the computation itself. Larger groups are scored one by one:
+# comparing all their X to all their targets at once reads each sequence once, instead of once per pair. The
+# overhead of a launch is higher on GPU, so larger groups still benefit from it there.
+MAX_PAIRS_IN_SMALL_GROUP = {"cpu": 256, "cuda": 1024}
+
+# Number of pairs of small groups that are listed at once. Each one costs a few dozen bytes of indices.
+PAIRS_CHUNK = 2**20
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +202,28 @@ def gather_oversized(accessor: Accessor, spec: GroupSpec, constraints: Constrain
     )
 
 
-def group_cells(task: Task, *, constraints: Constraints | None = None) -> Generator[CellGroup, None, None]:
+def find_groups(cells: pl.DataFrame) -> pl.DataFrame:
+    """Group the cells that share the same X and A sample sets.
+
+    Each row is a group: its ``index_x`` and ``index_a``, the ``__pos`` positions of its cells in ``cells`` with
+    their ``index_b``, and its number of ``(x, target)`` pairs, the targets being the A and every cell's B.
+    """
+    return (
+        cells.lazy()
+        .select("index_x", "index_a", "index_b")
+        .with_row_index("__pos")
+        .with_columns(__nb=pl.col("index_b").list.len().cast(pl.Int64))
+        .group_by(["index_x", "index_a"], maintain_order=True)
+        .agg("__pos", "index_b", pl.col("__nb").sum())
+        .with_columns(pairs=pl.col("index_x").list.len() * (pl.col("index_a").list.len() + pl.col("__nb")))
+        .select("index_x", "index_a", "__pos", "index_b", "pairs")
+        .collect()
+    )
+
+
+def group_cells(
+    task: Task, *, constraints: Constraints | None = None, groups: pl.DataFrame | None = None
+) -> Generator[CellGroup, None, None]:
     """Yield groups of cells sharing the same X and A sample sets, gathering many groups per ``batched`` call.
 
     Each group's targets (A first, then every cell's B, with X prepended when X != A) are concatenated into a single
@@ -198,21 +233,20 @@ def group_cells(task: Task, *, constraints: Constraints | None = None) -> Genera
 
     With ``constraints``, each group carries a :py:class:`GroupMask`, evaluated one block of B columns at a time
     when its triplets are counted, so no per-triplet mask is ever stored.
+
+    :param task: The task to group the cells of.
+    :param constraints: The constraints to attach to the groups, if any.
+    :param groups: The groups to yield, among those of :py:func:`find_groups`. All of them by default.
     """
     accessor = task.dataset.accessor
     mask = None
     if constraints is not None:
         mask = ConstraintMask(task.dataset.labels, constraints, is_symmetric=task.is_symmetric, device=accessor.device)
-    grouped = (
-        task.cells.lazy()
-        .with_row_index("__pos")
-        .group_by(["index_x", "index_a"], maintain_order=True)
-        .agg(pl.col("__pos"), pl.col("index_b"))
-        .collect()
-    )
+    if groups is None:
+        groups = find_groups(task.cells)
 
     specs = []
-    for index_x, index_a, positions, b_lists in grouped.iter_rows():
+    for index_x, index_a, positions, b_lists in groups.drop("pairs").iter_rows():
         nx, na = len(index_x), len(index_a)
         indices = list(index_a) if task.is_symmetric else [*index_x, *index_a]
         rows = [na]
@@ -371,6 +405,207 @@ def masked_contributions(dxa: Tensor, dxb_all: Tensor, mask: Tensor | GroupMask)
     return doubled, valid_counts
 
 
+def flatten(lists: pl.Series, device: torch.device) -> tuple[Tensor, Tensor]:
+    """Concatenate a series of non-empty lists of integers, and return the result with the length of each list."""
+    values, lengths = lists.explode(empty_as_null=False), lists.list.len()
+    # ``torch.tensor`` copies: polars exposes read-only buffers.
+    return (
+        torch.tensor(values.to_numpy(), dtype=torch.int64, device=device),
+        torch.tensor(lengths.to_numpy(), dtype=torch.int64, device=device),
+    )
+
+
+def offsets(counts: Tensor) -> Tensor:
+    """Where each segment starts in the concatenation of consecutive segments of the given sizes."""
+    return counts.cumsum(0) - counts
+
+
+@dataclass(frozen=True, slots=True)
+class Pairs:
+    """Every ``(x, target)`` pair of a chunk of small groups. A "row" is one X of one group.
+
+    :param x: The datapoint index of X, for each pair.
+    :param target: The datapoint index of the target.
+    :param x_length: The number of frames of X.
+    :param target_length: The number of frames of the target.
+    :param row: The row of the pair.
+    :param cell: The cell of the target, or -1 when the target is an A.
+    :param self_pair: Whether X is compared to itself, in a symmetric group.
+    """
+
+    x: Tensor
+    target: Tensor
+    x_length: Tensor
+    target_length: Tensor
+    row: Tensor
+    cell: Tensor
+    self_pair: Tensor
+
+
+def pairs_with_targets(row_group: Tensor, per_group: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    """Pair every row to every target of its group.
+
+    :param row_group: The group of each row.
+    :param per_group: The number of targets of each group, whose targets are stored one group after the other.
+    :returns: For each pair its row, the location of its target, and the rank of that target in the group.
+    """
+    counts = per_group[row_group]
+    row = torch.repeat_interleave(counts)
+    rank = torch.arange(row.size(0), device=row.device) - offsets(counts)[row]
+    return row, offsets(per_group)[row_group][row] + rank, rank
+
+
+def list_pairs(groups: pl.DataFrame, accessor: Accessor, *, is_symmetric: bool) -> tuple[Pairs, Tensor]:
+    """List every pair of the given groups, and count the triplets of each of their cells.
+
+    :param groups: Some rows of :py:func:`find_groups`.
+    :param accessor: The dataset's :py:class:`.Accessor`. The pairs are built on its device.
+    :param is_symmetric: Whether X and A are the same set.
+    :returns: The pairs, and the number of triplets of each cell, in the order of the ``__pos`` lists.
+    """
+    device = accessor.device
+    x, nx = flatten(groups["index_x"], device)
+    a, na = flatten(groups["index_a"], device)
+    b, nb = flatten(groups["index_b"].explode(empty_as_null=False), device)
+    num_cells = torch.tensor(groups["__pos"].list.len().to_numpy(), dtype=torch.int64, device=device)
+    cell_group = torch.repeat_interleave(num_cells)
+    b_per_group = torch.zeros_like(nx).index_add_(0, cell_group, nb)
+    b_cell = torch.repeat_interleave(nb)
+
+    row_group = torch.repeat_interleave(nx)
+    row_a, at_a, rank_a = pairs_with_targets(row_group, na)
+    row_b, at_b, _ = pairs_with_targets(row_group, b_per_group)
+    self_pair = torch.zeros(row_a.size(0) + row_b.size(0), dtype=torch.bool, device=device)
+    if is_symmetric:
+        rank_x = torch.arange(x.size(0), device=device) - offsets(nx)[row_group]
+        self_pair[: row_a.size(0)] = rank_a == rank_x[row_a]
+    row = torch.cat([row_a, row_b])
+    targets, at = torch.cat([a, b]), torch.cat([at_a, a.size(0) + at_b])
+    x_lengths, target_lengths = (
+        torch.tensor(accessor.lengths(indices.tolist()), dtype=torch.int64, device=device) for indices in (x, targets)
+    )
+    pairs = Pairs(
+        x=x[row],
+        target=targets[at],
+        x_length=x_lengths[row],
+        target_length=target_lengths[at],
+        row=row,
+        cell=torch.cat([torch.full_like(row_a, -1), b_cell[at_b]]),
+        self_pair=self_pair,
+    )
+    return pairs, nb * (na * (na - 1 if is_symmetric else nx))[cell_group]
+
+
+def pair_blocks(x_lengths: np.ndarray, target_lengths: np.ndarray) -> Generator[tuple[int, int], None, None]:
+    """Split pairs sorted by target length, then by X length, into the ``[start, stop[`` blocks compared at once.
+
+    The targets of a block all have the same length. It has at most :py:func:`.gather_chunk_rows` and
+    :py:func:`.max_score_chunk_rows` pairs, and at most :py:func:`.max_lattice_elements` elements once padded.
+    """
+    max_rows, max_elements = min(gather_chunk_rows(), max_score_chunk_rows()), max_lattice_elements()
+    starts = np.flatnonzero(np.diff(target_lengths, prepend=-1)).tolist()
+    for first, last in zip(starts, [*starts[1:], len(target_lengths)], strict=True):
+        stop = last
+        while stop > first:  # Backwards: the last X is the longest of the block, so it gives the padded length.
+            elements_per_pair = int(x_lengths[stop - 1]) * int(target_lengths[first])
+            start = max(first, stop - max(1, min(max_rows, max_elements // elements_per_pair)))
+            yield start, stop
+            stop = start
+
+
+def paired_distances(accessor: Accessor, pairs: Pairs, paired_distance: Distance, *, alignment: Alignment) -> Tensor:
+    """Distance between the X and the target of every pair.
+
+    Since the targets compared at once have the same length, their ``(n, s1, s2)`` frame distances are a valid
+    ``(n, 1, s1, s2)`` lattice for the alignment: one X per row, against a single target length.
+    """
+    order = (pairs.target_length * (pairs.x_length.max() + 1) + pairs.x_length).argsort()
+    x, target, x_lengths, target_lengths = (
+        values[order].cpu().numpy() for values in (pairs.x, pairs.target, pairs.x_length, pairs.target_length)
+    )
+    results = []
+    blocks = list(pair_blocks(x_lengths, target_lengths))
+    for start, stop in blocks:
+        batch_x, batch_target = accessor.batched(x[start:stop]), accessor.batched(target[start:stop])
+        cost = paired_distance(batch_x.data, batch_target.data)
+        if cost.size(1) == 1 and cost.size(2) == 1:
+            result = cost.squeeze(2, 1)
+        else:
+            result = alignment(cost.unsqueeze(1), batch_x.sizes, batch_target.sizes[:1], symmetric=False).squeeze(1)
+        results.append(result)
+    out = results[0].new_empty(order.size(0))
+    for (start, stop), result in zip(blocks, results, strict=True):
+        out[order[start:stop]] = result
+    return out
+
+
+def paired_contributions(distances: Tensor, pairs: Pairs, num_cells: int) -> Tensor:
+    """Doubled ABX count of each cell, as in :py:func:`grouped_contributions`, for the pairs of many groups at once.
+
+    All the pairs are sorted by row, and by distance within a row. For each B, the A that are closer to X, and those
+    that are at most as far, are then read from the running count of A at both ends of its run of equal distances.
+    """
+    order = distances.argsort(stable=True)
+    order = order[pairs.row[order].argsort(stable=True)]
+    distance, row, cell = distances[order], pairs.row[order], pairs.cell[order]
+    new_row = torch.ones_like(row, dtype=torch.bool)
+    new_row[1:] = row[1:] != row[:-1]
+    new_run = new_row.clone()
+    new_run[1:] |= distance[1:] != distance[:-1]
+
+    a_up_to = torch.zeros(len(order) + 1, dtype=torch.int64, device=order.device)  # Number of A before each pair.
+    a_up_to[1:] = (cell < 0).cumsum(0)
+    run_starts, row_starts = new_run.nonzero().squeeze(1), new_row.nonzero().squeeze(1)
+    run_ends = torch.cat([run_starts[1:], run_starts.new_tensor([len(order)])])
+    # Runs never straddle two rows, so each one counts from the start of its own row.
+    row_of_run = new_row.cumsum(0)[run_starts] - 1
+    doubled = a_up_to[run_starts] + a_up_to[run_ends] - 2 * a_up_to[row_starts][row_of_run]
+    per_pair = doubled[new_run.cumsum(0) - 1]
+    is_b = cell >= 0
+    return per_pair.new_zeros(num_cells).index_add_(0, cell[is_b], per_pair[is_b])
+
+
+def split_groups(
+    task: Task, distance: Distance, *, constraints: Constraints | None = None
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Split the groups of a task between those scored many at a time, and those scored one by one.
+
+    Only small groups, without constraints and with a built-in distance, are scored many at a time: a custom
+    :py:class:`.Distance` compares two whole batches, not pairs.
+    """
+    groups = find_groups(task.cells)
+    if constraints is not None or paired_distance_function(distance) is None:
+        return groups.clear(), groups
+    small = groups["pairs"] <= MAX_PAIRS_IN_SMALL_GROUP.get(task.dataset.accessor.device.type, 0)
+    return groups.filter(small), groups.filter(~small)
+
+
+def score_small_groups(
+    task: Task, groups: pl.DataFrame, distance: Distance, *, alignment: Alignment
+) -> Generator[tuple[list[int], Tensor, Tensor], None, None]:
+    """Score small groups many at a time, about ``PAIRS_CHUNK`` pairs after the other.
+
+    :param task: The task the groups come from.
+    :param groups: The small groups returned by :py:func:`split_groups`.
+    :param distance: A built-in distance.
+    :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
+    :returns: For each chunk, the positions of its cells, their doubled ABX counts and their number of triplets.
+    """
+    paired_distance = paired_distance_function(distance)
+    if paired_distance is None or groups.is_empty():  # Every group of a custom distance is scored on its own.
+        return
+    accessor = task.dataset.accessor
+    chunk_ids = (groups["pairs"].cum_sum() - 1) // PAIRS_CHUNK
+    for chunk in groups.with_columns(__chunk=chunk_ids).partition_by("__chunk", maintain_order=True):
+        pairs, sizes = list_pairs(chunk, accessor, is_symmetric=task.is_symmetric)
+        distances = paired_distances(accessor, pairs, paired_distance, alignment=alignment)
+        if torch.isnan(distances).any():
+            raise NaNDistanceError
+        distances = distances.masked_fill_(pairs.self_pair, float("inf"))
+        positions = chunk["__pos"].explode(empty_as_null=False).to_list()
+        yield positions, paired_contributions(distances, pairs, len(positions)), sizes
+
+
 class GroupReducer:
     """Accumulate per-group ABX counts and reduce them to per-cell scores in batched passes.
 
@@ -438,6 +673,17 @@ class GroupReducer:
         self._cols += distances.size(1) - na
         if self._cols >= self._flush_cols:
             self.flush()
+
+    def add_cells(self, positions: list[int], doubled: Tensor, sizes: Tensor) -> None:
+        """Register cells that are already reduced to one count each, as done by :py:func:`score_small_groups`.
+
+        :param positions: The position of each cell in the task's ``cells`` DataFrame.
+        :param doubled: The doubled ABX count of each cell.
+        :param sizes: The number of triplets of each cell.
+        """
+        self.scores[torch.tensor(positions)] = (1 - doubled.to(torch.float64) * 0.5 / sizes).cpu()
+        for position, size in zip(positions, sizes.tolist(), strict=True):
+            self.sizes[position] = size
 
     def flush(self) -> None:
         """Reduce all buffered groups in one pass: one ``index_add_`` over the concatenated per-B counts."""

@@ -693,3 +693,70 @@ def test_constructors_return_the_subclass_they_are_called_on() -> None:
     # PooledDataset has a required `pooling` field, so it cannot be built from raw features by mistake.
     with pytest.raises(TypeError, match="pooling"):
         PooledDataset.from_numpy(np.zeros((2, 1), dtype=np.float32), {"phone": ["a", "b"]}, device="cpu")
+
+
+def _files_labels(lengths: list[int], rng: np.random.Generator) -> pl.DataFrame:
+    """Items at 1 Hz, whose frames are ``[onset, offset[``, in an order that mixes the files."""
+    rows = []
+    for i, length in enumerate(lengths):
+        for _ in range(4):
+            start = int(rng.integers(0, length))
+            end = int(rng.integers(start + 1, length + 1))
+            rows.append((f"f{i}", Decimal(start), Decimal(end)))
+    order = rng.permutation(len(rows))
+    return pl.DataFrame([rows[i] for i in order], schema=["#file", "onset", "offset"], orient="row")
+
+
+@pytest.mark.parametrize("block_bytes", [1, 100, 2**28])
+@pytest.mark.parametrize("dtype", [None, torch.float64])
+def test_items_do_not_depend_on_the_loading_blocks(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, block_bytes: int, dtype: torch.dtype | None
+) -> None:
+    monkeypatch.setattr("fastabx.dataset.LOADING_BLOCK_BYTES", block_bytes)
+    rng = np.random.default_rng(0)
+    lengths = [5, 1, 12, 7, 3, 3, 20, 2]
+    files = {f"f{i}": torch.from_numpy(rng.standard_normal((n, 3))).float() for i, n in enumerate(lengths)}
+    if dtype is not None:  # Files of different dtypes are allowed when they are converted.
+        files["f3"] = files["f3"].double()
+        files["f6"] = (files["f6"] * 10).long()
+    labels = _files_labels(lengths, rng)
+    buffer = torch.empty(20, 3)
+
+    def feature_maker(name: str) -> torch.Tensor:
+        """Reuse the same memory for every file, which must therefore be copied before the next one."""
+        if files[name].dtype != buffer.dtype:
+            return files[name]
+        view = buffer[: len(files[name])]
+        view.copy_(files[name])
+        return view
+
+    indices, data = load_data_from_item(
+        {name: name for name in files}, labels, 1, feature_maker, "#file", "onset", "offset", device, dtype=dtype
+    )
+    assert data.device.type == device.type
+    assert data.dtype == (dtype or torch.float32)
+    assert len(data) == sum(end - start for start, end in indices.values())
+    for i, (name, onset, offset) in enumerate(labels.iter_rows()):
+        start, end = indices[i]
+        assert torch.equal(data[start:end].cpu(), files[name][int(onset) : int(offset)].to(data.dtype))
+
+
+@pytest.mark.parametrize("block_bytes", [1, 2**28])
+def test_non_finite_file_is_named_among_the_files_of_its_block(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, block_bytes: int
+) -> None:
+    monkeypatch.setattr("fastabx.dataset.LOADING_BLOCK_BYTES", block_bytes)
+    files = {f"f{i}": torch.zeros(4, 2, dtype=torch.float64) for i in range(4)}
+    labels = pl.DataFrame({"#file": list(files), "onset": [Decimal(0)] * 4, "offset": [Decimal(1)] * 4})
+    mapping = {name: name for name in files}
+
+    def load(dtype: torch.dtype | None) -> None:
+        load_data_from_item(mapping, labels, 1, files.__getitem__, "#file", "onset", "offset", device, dtype=dtype)
+
+    files["f2"][3, 1] = 1e300  # Only overflows once converted, and outside of the items.
+    load(None)
+    with pytest.raises(NonFiniteError, match="f2"):
+        load(torch.float32)
+    files["f1"][3, 0] = float("inf")
+    with pytest.raises(NonFiniteError, match="f1"):
+        load(None)

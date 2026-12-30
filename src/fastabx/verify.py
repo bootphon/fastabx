@@ -142,24 +142,25 @@ class NonContiguousIndicesError(ValueError):
         )
 
 
+def are_integral(types: set[type]) -> bool:
+    """Whether all those types are integers. Booleans are not, although they are a subclass of ``int``."""
+    return all(issubclass(t, Integral) and t is not bool for t in types)
+
+
 def verify_empty_datapoints(indices: dict[int, tuple[int, int]]) -> None:
     """Check that there is at least one datapoint, that the indices cover every row exactly once, and none is empty."""
     if not indices:
         raise EmptyDatasetError
-    if any(not isinstance(index, Integral) or isinstance(index, bool) for index in indices):
+    if not are_integral({type(index) for index in indices}):
         msg = "Accessor indices must be integer row numbers."
         raise InvalidDatasetError(msg)
     lowest, highest = min(indices), max(indices)
     if lowest != 0 or highest != len(indices) - 1:
         raise NonContiguousIndicesError(len(indices), lowest, highest)
-    empty = []
-    for key, (start, end) in indices.items():
-        if any(not isinstance(bound, Integral) or isinstance(bound, bool) for bound in (start, end)):
-            msg = "Accessor slice boundaries must be integers."
-            raise InvalidFeaturesError(msg)
-        if end <= start:
-            empty.append(str(key))
-    if empty:
+    if not are_integral({type(bound) for frontiers in indices.values() for bound in frontiers}):
+        msg = "Accessor slice boundaries must be integers."
+        raise InvalidFeaturesError(msg)
+    if empty := [str(key) for key, (start, end) in indices.items() if end <= start]:
         raise EmptyDataPointsError(empty)
 
 

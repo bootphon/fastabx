@@ -100,6 +100,50 @@ def identical_distance(a1: Tensor, a2: Tensor) -> Tensor:
     return (a1.view(n1, 1, s1, 1) != a2.view(1, n2, 1, s2)).float()
 
 
+def kl_symmetric_paired(x: Tensor, y: Tensor, epsilon: float = 1e-6) -> Tensor:
+    """Paired version of :py:func:`kl_symmetric_distance`."""
+    log_x, log_y = (x + epsilon).log(), (y + epsilon).log()
+    log_x -= log_x.mean(2, keepdim=True)
+    log_y -= log_y.mean(2, keepdim=True)
+    self_x = (x * log_x).sum(2).unsqueeze(2)
+    self_y = (y * log_y).sum(2).unsqueeze(1)
+    cross = torch.bmm(x, log_y.mT) + torch.bmm(log_x, y.mT)
+    return 0.5 * (self_x + self_y - cross)
+
+
+def angular_paired(x: Tensor, y: Tensor) -> Tensor:
+    """Paired version of :py:func:`angular_distance`."""
+    return torch.bmm(x, y.mT).clamp_(-1, 1).acos_().div_(math.pi)
+
+
+def euclidean_paired(x: Tensor, y: Tensor) -> Tensor:
+    """Paired version of :py:func:`euclidean_distance`."""
+    return torch.cdist(x, y, compute_mode="donot_use_mm_for_euclid_dist")
+
+
+def identical_paired(x: Tensor, y: Tensor) -> Tensor:
+    """Paired version of :py:func:`identical_distance`."""
+    if x.size(2) != 1:
+        raise IdenticalDistanceDimensionError(x.size(2))
+    return (x != y.mT).float()
+
+
+def paired_distance_function(distance: Distance) -> Distance | None:
+    """Return the paired version of a built-in distance, or ``None`` for a custom one.
+
+    A :py:class:`.Distance` compares every sequence of a batch to every sequence of another. Its paired version
+    compares the ``i``-th sequence of a ``(n, s1, d)`` batch to the ``i``-th of a ``(n, s2, d)`` one only, and
+    returns the ``(n, s1, s2)`` distances between their frames.
+    """
+    paired: dict[Distance, Distance] = {
+        kl_symmetric_distance: kl_symmetric_paired,
+        angular_distance: angular_paired,
+        euclidean_distance: euclidean_paired,
+        identical_distance: identical_paired,
+    }
+    return next((function for builtin, function in paired.items() if builtin is distance), None)
+
+
 def distance_matrix(
     x: Tensor,
     sx: Tensor,
@@ -157,4 +201,5 @@ def abx_on_cell(
     nx, na = dxa.size()
     nx, nb = dxb.size()
     sc = 0.5 * (1 - torch.sign(dxa.view(nx, na, 1) - dxb.view(nx, 1, nb)))
-    return 1 - sc.sum(dtype=torch.float64) / len(cell)
+    total = sc.sum(dtype=torch.float64)
+    return 1 - total / total.new_tensor(len(cell))  # A tensor: CUDA divides by a Python scalar inexactly.
