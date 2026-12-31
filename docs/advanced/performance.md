@@ -35,7 +35,7 @@ together, so each pair of sequences is compared once instead of once per cell it
 **On GPU, small groups** are scored many at a time. A subsampled triphone task has hundreds of thousands of groups of a few
 pairs each, and launching the computation of each one would cost much more than the computation itself. The pairs of
 many groups are listed together, sorted by length, and compared in blocks of at most `FASTABX_MAX_LATTICE_ELEMENTS`
-frame distances, 65536 frames, `FASTABX_GATHER_CHUNK_ROWS` pairs and `FASTABX_MAX_SCORE_CHUNK_ROWS` pairs.
+frame distances, 32768 frames on each side, `FASTABX_GATHER_CHUNK_ROWS` pairs and `FASTABX_MAX_SCORE_CHUNK_ROWS` pairs.
 This applies to the groups of at most 1024 pairs, with a built-in distance and without
 [`Constraints`][fastabx.Constraints].
 
@@ -45,7 +45,7 @@ built-in one. A group with
 `nx` X, `na` A and `nb` B in total goes through three steps.
 
 **Gathering.** The rows of many small groups are read and padded in a single call to the accessor, up to
-`FASTABX_GATHER_CHUNK_ROWS` rows. A larger group reads its X at once, and its A and B chunk by chunk
+`FASTABX_GATHER_CHUNK_ROWS` rows and 32768 frames, padding included. A larger group reads its X at once, and its A and B chunk by chunk
 when they are compared.
 
 **Distances.** Comparing `n` sequences of at most `s` frames against `m` sequences of at most `t`

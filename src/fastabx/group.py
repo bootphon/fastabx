@@ -35,9 +35,10 @@ CONSTRAINED_COUNT_CHUNK = 2**24
 # MKL (as on macOS), where ``torch.bmm`` is slow: every group is scored one by one.
 MAX_PAIRS_IN_SMALL_GROUP = {"cuda": 1024}
 
-# Number of frames, padding included, gathered at once when scoring many small groups: they take more memory than the
-# frame lattice. With 768 dimensions in float32, this is 200 MB.
-MAX_PAIRED_FRAMES = 2**16
+# Number of frames, padding included, read from the accessor at once. Without this limit, reading long sequences takes
+# much more memory than the frame lattice. With 768 dimensions in float32, this is 100 MB. Reading the targets of a
+# large group in several blocks is also faster: each block is only padded to the length of its own longest sequence.
+MAX_GATHERED_FRAMES = 2**15
 
 # Number of pairs of small groups that are listed at once. Each one costs a few dozen bytes of indices.
 PAIRS_CHUNK = 2**20
@@ -107,8 +108,8 @@ class CellGroup:
 
     :param x: The shared X samples, gathered and padded to a common length.
     :param targets: The A samples (the first ``rows[0]`` rows) and then every cell's B samples. Usually gathered
-        and padded together in a single ``accessor.batched`` call instead of one call per A/B; a group with more
-        rows than :py:func:`.gather_chunk_rows` keeps them as :py:class:`LazyTargets` instead.
+        and padded together in a single ``accessor.batched`` call instead of one call per A/B; a group too large
+        for one gather (see :py:func:`fits_in_gather`) keeps them as :py:class:`LazyTargets` instead.
     :param rows: The per-target row counts (``rows[0]`` = na, ``rows[1:]`` = nb per cell).
     :param positions: The position of each cell in the task's ``cells`` DataFrame, so the A block, the per-cell B
         blocks, and the scores can be sliced/written back in the original order without rebuilding anything.
@@ -162,6 +163,11 @@ def split_x(spec: GroupSpec) -> tuple[list[int], list[int]]:
     if spec.is_symmetric:
         return spec.indices[: spec.rows[0]], spec.indices
     return spec.indices[: spec.nx], spec.indices[spec.nx :]
+
+
+def fits_in_gather(rows: int, length: int) -> bool:
+    """Whether ``rows`` sequences padded to ``length`` frames are within the limits of a single gather."""
+    return rows <= gather_chunk_rows() and rows * length <= MAX_GATHERED_FRAMES
 
 
 def gather_chunk(
@@ -232,9 +238,9 @@ def group_cells(
     """Yield groups of cells sharing the same X and A sample sets, gathering many groups per ``batched`` call.
 
     Each group's targets (A first, then every cell's B, with X prepended when X != A) are concatenated into a single
-    index list. Groups are length-sorted and gathered in chunks of up to :py:func:`.gather_chunk_rows`
-    rows, one ``batched`` call per chunk, then sliced back into individual groups. A single group larger than that
-    only gathers its X up front, and its targets chunk by chunk as they are compared.
+    index list. Groups are length-sorted and gathered in chunks of up to :py:func:`.gather_chunk_rows` rows and
+    ``MAX_GATHERED_FRAMES`` frames, one ``batched`` call per chunk, then sliced back into individual groups. A single
+    group larger than that only gathers its X up front, and its targets chunk by chunk as they are compared.
 
     With ``constraints``, each group carries a :py:class:`GroupMask`, evaluated one block of B columns at a time
     when its triplets are counted, so no per-triplet mask is ever stored.
@@ -262,13 +268,13 @@ def group_cells(
         specs.append(GroupSpec(smax, task.is_symmetric, nx, indices, rows, list(positions)))
     specs.sort(key=lambda spec: spec.smax)
 
-    max_chunk_rows = gather_chunk_rows()
     chunk, chunk_rows = [], 0
     for spec in specs:
-        if len(spec.indices) > max_chunk_rows:
+        if not fits_in_gather(len(spec.indices), spec.smax):
             yield gather_oversized(accessor, spec, mask)
             continue
-        if chunk and chunk_rows + len(spec.indices) > max_chunk_rows:
+        # The groups are sorted by length, so the chunk would be padded to the length of this one.
+        if chunk and not fits_in_gather(chunk_rows + len(spec.indices), spec.smax):
             yield from gather_chunk(accessor, chunk, mask)
             chunk, chunk_rows = [], 0
         chunk.append(spec)
@@ -305,7 +311,8 @@ def grouped_distances(
     """Distance matrix between the shared ``x`` and every target of a group, in as few launches as possible.
 
     The comparisons are split into blocks of at most ``max_rows`` targets and at most ``max_elements`` lattice
-    elements, to bound the peak memory cost. Lazy targets are gathered one block at a time.
+    elements, to bound the peak memory cost. Lazy targets are gathered one block at a time, of at most
+    ``MAX_GATHERED_FRAMES`` frames.
     The output preserves the distance/alignment result dtype, which may differ from the feature dtype.
 
     :param x: The group's X samples, padded to a common length.
@@ -320,6 +327,8 @@ def grouped_distances(
     :returns: A ``(x.size(0), number of targets)`` tensor of distances in the target order.
     """
     nx, total = x.data.size(0), num_targets(targets)
+    if isinstance(targets, LazyTargets):
+        max_rows = min(max_rows, max(1, MAX_GATHERED_FRAMES // targets.smax))
     frames_per_pair = x.data.size(1) * max_target_length(targets)
     x_rows, t_rows = chunk_shape(nx, total, frames_per_pair, max_rows=max_rows, max_elements=max_elements)
     if x_rows == nx and t_rows == total and not isinstance(targets, LazyTargets):
@@ -505,8 +514,8 @@ def pair_blocks(x_lengths: np.ndarray, target_lengths: np.ndarray) -> Generator[
     """Split pairs sorted by target length, then by X length, into the ``[start, stop[`` blocks compared at once.
 
     The targets of a block all have the same length. It has at most :py:func:`.gather_chunk_rows` and
-    :py:func:`.max_score_chunk_rows` pairs. Once padded, it has at most ``MAX_PAIRED_FRAMES`` frames, and
-    :py:func:`.max_lattice_elements` elements in its lattice.
+    :py:func:`.max_score_chunk_rows` pairs. Once padded, its X and its targets have at most
+    ``MAX_GATHERED_FRAMES`` frames each, and its lattice at most :py:func:`.max_lattice_elements` elements.
     """
     max_rows, max_elements = min(gather_chunk_rows(), max_score_chunk_rows()), max_lattice_elements()
     starts = np.flatnonzero(np.diff(target_lengths, prepend=-1)).tolist()
@@ -517,7 +526,7 @@ def pair_blocks(x_lengths: np.ndarray, target_lengths: np.ndarray) -> Generator[
             rows = min(
                 max_rows,
                 max_elements // (x_length * target_length),
-                MAX_PAIRED_FRAMES // (x_length + target_length),
+                MAX_GATHERED_FRAMES // max(x_length, target_length),
             )
             start = max(first, stop - max(1, rows))
             yield start, stop

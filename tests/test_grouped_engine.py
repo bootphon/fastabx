@@ -18,6 +18,7 @@ from torch.testing import assert_close
 from torchdtw import dtw_batch
 
 from fastabx import Batch, Dataset, InMemoryAccessor, Task
+from fastabx.accessor import ArrayLike
 from fastabx.constraints import constraints_all_different
 from fastabx.distance import DistanceName, IdenticalDistanceDimensionError, abx_on_cell, distance_function
 from fastabx.group import (
@@ -566,21 +567,37 @@ def test_custom_distance_and_constraints_are_scored_one_by_one(
     assert list(score_small_groups(task, small, custom, alignment=dtw_batch)) == []
 
 
-@pytest.mark.parametrize("max_frames", [1, 25, 2**16])
-def test_scores_do_not_depend_on_the_number_of_frames_gathered(
-    monkeypatch: pytest.MonkeyPatch, device: torch.device, max_frames: int
+@pytest.mark.usefixtures("engine")
+@pytest.mark.parametrize("across", [False, True])
+@pytest.mark.parametrize("max_frames", [1, 25, 200, 2**15])
+def test_frames_read_at_once_are_bounded_without_changing_the_scores(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, max_frames: int, *, across: bool
 ) -> None:
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME)
-    monkeypatch.setattr("fastabx.group.MAX_PAIRED_FRAMES", max_frames)
-    task = Task(_sequence_dataset("euclidean", device), on="phone", by=["context"], across=["speaker"])
+    """No read is padded to more than the limit, except for the X of a group and for a single sequence."""
+    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", max_frames)
+    dataset = _sequence_dataset("euclidean", device)
+    task = Task(dataset, on="phone", by=["context"], across=["speaker"] if across else None)
+    expected = [float(abx_on_cell(cell, "euclidean")) for cell in task]
+    reads: list[tuple[list[int], int]] = []
+    batched = dataset.accessor.batched
+
+    def record(indices: ArrayLike) -> Batch:
+        batch = batched(indices)
+        reads.append((sorted(np.asarray(indices).tolist()), batch.data.size(0) * batch.data.size(1)))
+        return batch
+
+    monkeypatch.setattr(dataset.accessor, "batched", record)
     scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
-    assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+    assert scores == expected
+    all_x = [sorted(index_x) for index_x in task.cells["index_x"].to_list()]
+    assert reads
+    assert all(frames <= max_frames or len(rows) == 1 or rows in all_x for rows, frames in reads)
 
 
 def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FASTABX_MAX_LATTICE_ELEMENTS", "60")
     monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "7")
-    monkeypatch.setattr("fastabx.group.MAX_PAIRED_FRAMES", 40)
+    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", 40)
     rng = np.random.default_rng(0)
     x, target = rng.integers(1, 9, 300), rng.integers(1, 9, 300)
     order = np.lexsort((x, target))
@@ -591,4 +608,4 @@ def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> Non
     for start, stop in blocks:
         rows, s1, s2 = stop - start, x[start:stop].max(), target[start]
         assert (target[start:stop] == s2).all()
-        assert rows == 1 or (rows <= 7 and rows * s1 * s2 <= 60 and rows * (s1 + s2) <= 40)
+        assert rows == 1 or (rows <= 7 and rows * s1 * s2 <= 60 and rows * max(s1, s2) <= 40)

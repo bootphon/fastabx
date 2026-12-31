@@ -32,7 +32,9 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - Constraints are evaluated once per distinct combination of the labels they use, and counted in chunks of
   triplets, instead of materialising a mask of every triplet of the task: 16x faster and 20x less memory on a
   large constrained task. Constraints must be row-wise expressions; aggregations over triplets are not supported.
-- A group larger than `FASTABX_GATHER_CHUNK_ROWS` gathers its targets chunk by chunk as they are compared.
+- A group larger than `FASTABX_GATHER_CHUNK_ROWS` gathers its targets chunk by chunk as they are compared. Gathers are
+  also limited to 32768 frames: large groups use less memory, PyTorch caches much less of it, and they are scored
+  faster because their sequences are padded less.
 - `Dataset.from_item` allocates the output once, and checks, moves and slices the features by blocks of 32 MB
   instead of file by file. It holds at most one block and one feature file besides the output. Feature files
   with different dtypes now raise `InvalidFeaturesError` unless `dtype=` is given.
