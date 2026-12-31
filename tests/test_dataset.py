@@ -1,0 +1,323 @@
+"""Tests for ``fastabx.dataset`` and ``fastabx.accessor``: constructors and accessors."""
+
+import json
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+
+from fastabx import Dataset, PooledDataset
+from fastabx.accessor import Batch, InMemoryAccessor
+from fastabx.loading import (
+    InvalidItemFileError,
+    NonFiniteError,
+)
+from tests.conftest import accessor_data
+
+
+def test_batch_repr() -> None:
+    b = Batch(torch.zeros(2, 3, 4), torch.tensor([3, 2], dtype=torch.int32))
+    rep = repr(b)
+    assert "Batch" in rep
+    assert "shape" in rep
+
+
+def test_from_dataframe_mapping_basic() -> None:
+    ds = Dataset.from_dataframe(
+        {"x0": [1.0, 2.0, 3.0], "x1": [0.5, 0.5, 0.5], "phone": ["a", "b", "c"]},
+        feature_columns=["x0", "x1"],
+    )
+    assert ds.labels.columns == ["phone"]
+    assert accessor_data(ds).shape == (3, 2)
+    assert len(ds.accessor) == 3
+
+
+def test_from_dataframe_iterable_of_dicts_basic() -> None:
+    ds = Dataset.from_dataframe(
+        [{"x0": 1.0, "x1": 2.0, "phone": "a"}, {"x0": 3.0, "x1": 4.0, "phone": "b"}],
+        feature_columns=["x0", "x1"],
+    )
+    assert len(ds.accessor) == 2
+
+
+def test_from_dataframe_csv_path(tmp_path: Path) -> None:
+    path = tmp_path / "data.csv"
+    path.write_text("x0,x1,phone\n1,2,a\n3,4,b\n")
+    ds = Dataset.from_dataframe(path, feature_columns=["x0", "x1"])
+    assert len(ds.accessor) == 2
+    assert ds.labels.columns == ["phone"]
+
+
+def test_from_dataframe_csv_labels_read_as_strings(tmp_path: Path) -> None:
+    path = tmp_path / "data.csv"
+    path.write_text("x0,speaker\n1.5,01\n2.5,1\n")
+    ds = Dataset.from_dataframe(path, feature_columns="x0", device="cpu")
+    assert ds.labels["speaker"].to_list() == ["01", "1"]
+    assert accessor_data(ds).dtype == torch.float64
+
+
+def test_from_dataframe_pandas_basic() -> None:
+    pd = pytest.importorskip("pandas")
+    # All columns are simple numpy-backed dtypes so polars doesn't require pyarrow.
+    pdf = pd.DataFrame({"x0": [1.0, 2.0], "x1": [3.0, 4.0], "phone_id": [0, 1]})
+    ds = Dataset.from_dataframe(pdf, feature_columns=["x0", "x1"])
+    assert len(ds.accessor) == 2
+    assert ds.labels.columns == ["phone_id"]
+
+
+def test_from_dataframe_invalid_source_raises() -> None:
+    with pytest.raises(TypeError, match="not valid"):
+        Dataset.from_dataframe(42, feature_columns=["x0"])  # ty: ignore[invalid-argument-type]
+
+
+def test_from_dataframe_preserves_integer_units() -> None:
+    # Discrete unit ids must keep an integer dtype: float32 would collapse 2**24 + 1 onto 2**24.
+    ds = Dataset.from_dataframe(
+        {"unit": [2**24 + 1, 2**24], "phone": ["a", "b"]},
+        feature_columns="unit",
+    )
+    assert not accessor_data(ds).dtype.is_floating_point
+    assert accessor_data(ds)[0].item() != accessor_data(ds)[1].item()
+
+
+def test_from_dataframe_preserves_float_features() -> None:
+    ds = Dataset.from_dataframe({"x0": [1.0, 2.0], "phone": ["a", "b"]}, feature_columns="x0")
+    assert accessor_data(ds).dtype is torch.float64
+
+
+def test_from_numpy_polars_labels() -> None:
+    features = np.arange(6, dtype=np.float32).reshape(3, 2)
+    labels = pl.DataFrame({"phone": ["a", "b", "c"]})
+    ds = Dataset.from_numpy(features, labels)
+    assert ds.labels.columns == ["phone"]
+    assert len(ds.accessor) == 3
+
+
+def test_from_numpy_pandas_labels() -> None:
+    pd = pytest.importorskip("pandas")
+    features = np.arange(6, dtype=np.float32).reshape(3, 2)
+    labels: Any = pd.DataFrame({"phone_id": [0, 1, 2]})  # numpy-backed dtype — no pyarrow needed
+    ds = Dataset.from_numpy(features, labels)
+    assert ds.labels.columns == ["phone_id"]
+    assert len(ds.accessor) == 3
+
+
+def test_from_numpy_length_mismatch_raises() -> None:
+    features = np.zeros((3, 2), dtype=np.float32)
+    labels = {"phone": ["a", "b"]}
+    with pytest.raises(ValueError, match="same length"):
+        Dataset.from_numpy(features, labels)
+
+
+def test_from_numpy_accepts_any_label_name() -> None:
+    """The features never go through named columns, so no label name can collide with them."""
+    features = np.arange(6, dtype=np.float32).reshape(2, 3)
+    dataset = Dataset.from_numpy(features, {"column_1": ["a", "b"]}, device="cpu")
+    assert dataset.labels.columns == ["column_1"]
+    torch.testing.assert_close(accessor_data(dataset), torch.from_numpy(features))
+
+
+def test_from_numpy_copies_the_features() -> None:
+    features = np.zeros((2, 3), dtype=np.float32)
+    dataset = Dataset.from_numpy(features, {"phone": ["a", "b"]}, device="cpu")
+    features[0, 0] = 1
+    assert accessor_data(dataset)[0, 0] == 0
+
+
+def test_default_device_is_the_device_of_the_run(device: torch.device) -> None:
+    """Without an explicit device, the constructors store the features on the device the tests are running on."""
+    dataset = Dataset.from_numpy(np.zeros((2, 1), dtype=np.float32), {"phone": ["a", "b"]})
+    assert dataset.accessor.device == device
+    assert accessor_data(dataset).device.type == device.type
+
+
+def test_dataset_constructors_honour_device() -> None:
+    """An explicit device overrides the default, and reaches both the data and the accessor."""
+    features = np.arange(12, dtype=np.float32).reshape(6, 2)
+    labels = {"phone": ["a", "b", "c", "a", "b", "c"]}
+    dataset = Dataset.from_numpy(features, labels, device="cpu")
+    assert dataset.accessor.device == torch.device("cpu")
+    assert accessor_data(dataset).device.type == "cpu"
+    assert dataset.accessor.batched([0, 1]).data.device.type == "cpu"
+
+    df = pl.DataFrame({"phone": ["a", "b"], "x": [0.0, 1.0], "y": [1.0, 0.0]})
+    from_df = Dataset.from_dataframe(df, ["x", "y"], device=torch.device("cpu"))
+    assert from_df.accessor.device == torch.device("cpu")
+
+
+def test_in_memory_accessor_iter_and_getitem(device: torch.device) -> None:
+    data = torch.arange(20, dtype=torch.float32).view(10, 2)
+    indices = {i: (i, i + 1) for i in range(10)}
+    acc = InMemoryAccessor(indices, data, device)
+    assert len(acc) == 10
+    items = list(acc)
+    assert len(items) == 10
+    assert torch.equal(items[0], data[0:1].to(device))
+    with pytest.raises(IndexError):
+        _ = acc[42]
+    rep = repr(acc)
+    assert "InMemoryAccessor" in rep
+
+
+def test_in_memory_accessor_lengths_and_batched(device: torch.device) -> None:
+    # Build variable-length entries.
+    lengths = [2, 3, 1, 4]
+    cursor = 0
+    indices = {}
+    for i, length in enumerate(lengths):
+        indices[i] = (cursor, cursor + length)
+        cursor += length
+    data = torch.arange(cursor * 2, dtype=torch.float32).view(cursor, 2)
+    acc = InMemoryAccessor(indices, data, device)
+    assert list(acc.lengths([0, 1, 2, 3])) == lengths
+    batch = acc.batched([0, 1])
+    assert batch.data.shape == (2, 3, 2)  # padded to max length
+    # Padded entries beyond actual size are zero.
+    assert torch.equal(batch.data[0, 2], torch.zeros(2, device=device))
+
+
+def test_from_item_with_every_onset_at_zero(tmp_path: Path) -> None:
+    features = tmp_path / "features"
+    features.mkdir()
+    for name in ("f1", "f2"):
+        torch.save(torch.randn(10, 3), features / f"{name}.pt")
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone\nf1 0 0.1 a\nf2 0 0.12 b\n")
+    ds = Dataset.from_item(item, features, 50, device="cpu", progress=False)
+    assert ds.labels["onset"].to_list() == [Decimal(0), Decimal(0)]
+    assert [len(x) for x in ds.accessor] == [5, 6]
+
+
+def test_default_loaders_map_onto_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Files saved from a GPU must load on a CPU-only machine: the default loaders pass ``map_location="cpu"``."""
+    for root in ("features", "times"):
+        (tmp_path / root).mkdir()
+    torch.save(torch.randn(10, 3), tmp_path / "features" / "f1.pt")
+    torch.save(torch.arange(10, dtype=torch.float64) / 50, tmp_path / "times" / "f1.pt")
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone\nf1 0 0.1 a\n")
+    load, locations = torch.load, []
+
+    def spy(path: Path, **kwargs: object) -> torch.Tensor:
+        locations.append(kwargs.get("map_location"))
+        return load(path, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    monkeypatch.setattr(torch, "load", spy)
+    Dataset.from_item(item, tmp_path / "features", 50, device="cpu", progress=False)
+    Dataset.from_item_with_times(item, tmp_path / "features", tmp_path / "times", device="cpu", progress=False)
+    assert locations == ["cpu"] * 3
+
+
+def test_from_item_with_times_end_to_end(tmp_path: Path) -> None:
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone\nf1 0.10 0.40 a\nf1 0.50 0.90 b\n")
+    feats_dir = tmp_path / "feats"
+    times_dir = tmp_path / "times"
+    feats_dir.mkdir()
+    times_dir.mkdir()
+    torch.save(torch.arange(30, dtype=torch.float32).view(10, 3), feats_dir / "f1.pt")
+    torch.save(torch.linspace(0.0, 1.0, 10), times_dir / "f1.pt")
+    ds = Dataset.from_item_with_times(item, feats_dir, times_dir)
+    assert ds.labels.height == 2
+    assert accessor_data(ds).shape[1] == 3
+
+
+def test_from_item_end_to_end(tmp_path: Path) -> None:
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone speaker\nf1 0.00 0.10 a s1\nf1 0.10 0.20 b s1\nf2 0.00 0.10 a s2\n")
+    feats_dir = tmp_path / "feats"
+    feats_dir.mkdir()
+    torch.save(torch.arange(60, dtype=torch.float32).view(20, 3), feats_dir / "f1.pt")
+    torch.save(torch.arange(60, 90, dtype=torch.float32).view(10, 3), feats_dir / "f2.pt")
+    ds = Dataset.from_item(item, feats_dir, frequency=50)
+    assert ds.labels.height == 3
+    assert accessor_data(ds).shape[1] == 3
+
+
+def test_dataset_repr_contains_labels_and_accessor() -> None:
+    ds = Dataset.from_dataframe({"x0": [1.0, 2.0], "phone": ["a", "b"]}, feature_columns="x0")
+    rep = repr(ds)
+    assert "labels" in rep
+    assert "accessor" in rep
+    assert "InMemoryAccessor" in rep
+
+
+def test_from_item_and_units(tmp_path: Path) -> None:
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone\nf1 0.00 0.10 a\nf1 0.10 0.20 b\n")
+    units_path = tmp_path / "units.jsonl"
+    units_path.write_text(json.dumps({"audio": "f1.wav", "units": list(range(20))}) + "\n")
+    ds = Dataset.from_item_and_units(item, units_path, frequency=50)
+    assert ds.labels.height == 2
+    # The unit tensor is unsqueezed to add a feature dim of 1.
+    assert accessor_data(ds).shape[1] == 1
+
+
+def test_from_item_progress_flag_silences_the_bar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``progress=False`` hides the "Building dataset" bar, and ``TQDM_DISABLE`` hides it regardless."""
+    features = tmp_path / "feats"
+    features.mkdir()
+    torch.save(torch.zeros(50, 3), features / "f1.pt")
+    item = tmp_path / "x.item"
+    item.write_text("#file onset offset #phone\nf1 0.10 0.30 a\n")
+    monkeypatch.delenv("TQDM_DISABLE", raising=False)
+
+    Dataset.from_item(item, features, 50, progress=False)
+    assert "Building dataset" not in capsys.readouterr().err
+
+    Dataset.from_item(item, features, 50, progress=True)
+    assert "Building dataset" in capsys.readouterr().err
+
+    monkeypatch.setenv("TQDM_DISABLE", "1")
+    Dataset.from_item(item, features, 50, progress=True)
+    assert "Building dataset" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf"), 1e100])
+@pytest.mark.parametrize("constructor", ["numpy", "dataframe"])
+def test_tabular_non_finite_features_rejected(value: float, constructor: str) -> None:
+    """Reject non-finite values, including overflow during conversion to float32."""
+    if constructor == "numpy":
+        with pytest.raises(NonFiniteError, match="tabular input"):
+            Dataset.from_numpy([[0.0], [value]], {"phone": ["a", "b"]}, dtype=torch.float32)
+    else:
+        with pytest.raises(NonFiniteError, match="tabular input"):
+            Dataset.from_dataframe({"feature": [0.0, value], "phone": ["a", "b"]}, "feature", dtype=torch.float32)
+
+
+def test_from_item_and_units_matches_base_names(tmp_path: Path) -> None:
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone\nf1 0.00 0.10 a\nf2 0.00 0.10 b\n")
+    units = tmp_path / "units.jsonl"
+    lines = [{"audio": "/data/dev/f1.flac", "units": [1] * 10}, {"audio": "C:\\data\\dev\\f2.wav", "units": [2] * 10}]
+    units.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    dataset = Dataset.from_item_and_units(item, units, 50, device="cpu", progress=False)
+    assert accessor_data(dataset)[:, 0].tolist() == [1] * 5 + [2] * 5
+
+
+def test_from_item_and_units_lists_duplicates(tmp_path: Path) -> None:
+    item = tmp_path / "data.item"
+    item.write_text("#file onset offset phone\nf 0.0 0.1 a\n")
+    units = tmp_path / "units.jsonl"
+    units.write_text(
+        '{"audio":"a/f.wav","units":[1]}\n{"audio":"b/f.wav","units":[2]}\n{"audio":"g.wav","units":[3]}\n'
+    )
+    with pytest.raises(InvalidItemFileError, match=r"\['f'\]"):
+        Dataset.from_item_and_units(item, units, 50, progress=False)
+
+
+def test_constructors_return_the_subclass_they_are_called_on() -> None:
+    class LabelledDataset(Dataset):
+        pass
+
+    dataset = LabelledDataset.from_numpy(np.zeros((2, 1), dtype=np.float32), {"phone": ["a", "b"]}, device="cpu")
+    assert type(dataset) is LabelledDataset
+    # PooledDataset has a required `pooling` field, so it cannot be built from raw features by mistake.
+    with pytest.raises(TypeError, match="pooling"):
+        PooledDataset.from_numpy(np.zeros((2, 1), dtype=np.float32), {"phone": ["a", "b"]}, device="cpu")

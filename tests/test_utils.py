@@ -3,8 +3,9 @@
 import json
 
 import pytest
+import torch
 
-from fastabx.utils import display_name, print_fastabx_output, with_librilight_bug
+from fastabx.utils import display_name, print_fastabx_output, resolve_device, with_librilight_bug
 
 
 def test_with_librilight_bug_default_false(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -50,3 +51,10 @@ def test_display_name_of_str_and_callables() -> None:
     assert display_name("angular") == "angular"
     assert display_name(custom) == "custom"
     assert display_name(Custom()) == "Custom"
+
+
+def test_resolve_device() -> None:
+    assert resolve_device(None) == (torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"))
+    assert resolve_device("cpu") == torch.device("cpu")
+    assert resolve_device(torch.device("cpu")) == torch.device("cpu")
+    assert resolve_device("cuda:1") == torch.device("cuda:1")

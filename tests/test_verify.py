@@ -268,8 +268,8 @@ def test_every_exception_is_exported() -> None:
     import fastabx
 
     defined = set()
-    for module_info in pkgutil.iter_modules(fastabx.__path__):
-        module = importlib.import_module(f"fastabx.{module_info.name}")
+    for module_info in pkgutil.walk_packages(fastabx.__path__, "fastabx."):
+        module = importlib.import_module(module_info.name)
         for name, obj in vars(module).items():
             if inspect.isclass(obj) and issubclass(obj, Exception) and obj.__module__.startswith("fastabx"):
                 defined.add(name)
