@@ -18,6 +18,8 @@ from fastabx.verify import (
 
 __all__ = ["Task"]
 
+CELL_COLUMNS = ["header", "description", "index_a", "index_b", "index_x"]
+
 
 def task_cells(
     dataset: Dataset,
@@ -141,19 +143,16 @@ class Task:
         if index < 0 or index >= num_cells:
             msg = f"Cell index {i} out of range for a task with {num_cells} cells"
             raise IndexError(msg)
-        a = self.dataset.accessor.batched(self.cells[index, "index_a"])
-        b = self.dataset.accessor.batched(self.cells[index, "index_b"])
-        x = self.dataset.accessor.batched(self.cells[index, "index_x"])
-        header, description = self.cells[index, "header"], self.cells[index, "description"]
-        return Cell(a=a, b=b, x=x, header=header, description=description, is_symmetric=self.is_symmetric)
+        return self._cell(*self.cells[CELL_COLUMNS].row(index))
 
     def __iter__(self) -> Generator[Cell, None, None]:
-        columns = ["header", "description", "index_a", "index_b", "index_x"]
-        for header, description, index_a, index_b, index_x in self.cells[columns].iter_rows():
-            a = self.dataset.accessor.batched(index_a)
-            b = self.dataset.accessor.batched(index_b)
-            x = self.dataset.accessor.batched(index_x)
-            yield Cell(a=a, b=b, x=x, header=header, description=description, is_symmetric=self.is_symmetric)
+        for row in self.cells[CELL_COLUMNS].iter_rows():
+            yield self._cell(*row)
+
+    def _cell(self, header: str, description: str, *indices: list[int]) -> Cell:
+        """Gather the datapoints of a cell, given its row of ``CELL_COLUMNS``."""
+        a, b, x = (self.dataset.accessor.batched(index) for index in indices)
+        return Cell(a=a, b=b, x=x, header=header, description=description, is_symmetric=self.is_symmetric)
 
     def __repr__(self) -> str:
         return (

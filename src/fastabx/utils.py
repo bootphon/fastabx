@@ -6,54 +6,10 @@ from collections.abc import Mapping
 
 import torch
 
-__all__ = ["InvalidEnvironmentVariableError"]
+__all__ = []
 
 type JSONScalar = str | int | float | bool | None
 type JSONValue = JSONScalar | list[JSONValue] | Mapping[str, JSONValue]
-
-
-class InvalidEnvironmentVariableError(ValueError):
-    """A ``FASTABX_*`` environment variable does not hold the kind of value it expects."""
-
-    def __init__(self, name: str, value: str) -> None:
-        super().__init__(
-            f"The environment variable {name} must be a positive integer, but it is set to {value!r}. "
-            f"Unset it to go back to the default."
-        )
-
-
-def positive_int_from_env(name: str, default: int) -> int:
-    """Read a positive integer from the environment, falling back to ``default`` when it is unset."""
-    value = os.getenv(name)
-    if value is None:
-        return default
-    try:
-        parsed = int(value)
-    except ValueError:
-        raise InvalidEnvironmentVariableError(name, value) from None
-    if parsed < 1:
-        raise InvalidEnvironmentVariableError(name, value)
-    return parsed
-
-
-def max_score_chunk_rows() -> int:
-    """Maximum number of rows compared at once when scoring a group of cells."""
-    return positive_int_from_env("FASTABX_MAX_SCORE_CHUNK_ROWS", 8192)
-
-
-def gather_chunk_rows() -> int:
-    """Maximum number of rows gathered and padded in a single batched read from the accessor."""
-    return positive_int_from_env("FASTABX_GATHER_CHUNK_ROWS", 8192)
-
-
-def max_lattice_elements() -> int:
-    """Maximum number of elements of the frame-level distance lattice built at once when scoring a group."""
-    return positive_int_from_env("FASTABX_MAX_LATTICE_ELEMENTS", 2**26)
-
-
-def reduction_flush_cols() -> int:
-    """Accumulated columns after which the per-cell reduction is flushed."""
-    return positive_int_from_env("FASTABX_REDUCTION_FLUSH_COLS", 262144)
 
 
 def resolve_device(device: str | torch.device | None) -> torch.device:

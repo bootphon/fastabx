@@ -1,4 +1,4 @@
-"""Equivalence and invariance tests for the grouped scoring engine (``fastabx.group``)."""
+"""Equivalence and invariance tests for the grouped scoring engine (``fastabx.engine``)."""
 
 import json
 import os
@@ -19,23 +19,24 @@ from fastabx import Batch, Dataset, InMemoryAccessor, Subsampler, Task
 from fastabx.accessor import ArrayLike
 from fastabx.constraints import constraints_all_different
 from fastabx.distance import DistanceName, IdenticalDistanceDimensionError, abx_on_cell, distance_function
-from fastabx.group import (
-    GroupDistances,
-    GroupReducer,
+from fastabx.engine.count import GroupDistances, GroupReducer, grouped_contributions, masked_contributions
+from fastabx.engine.distances import (
     InverseNorms,
-    count_unique,
     distances_between,
-    find_groups,
     gathered_distances,
-    grouped_contributions,
+    matrix_distances,
+    score_small_groups,
+)
+from fastabx.engine.plan import (
+    count_unique,
+    find_groups,
     length_blocks,
     matrix_blocks,
-    matrix_distances,
     pair_blocks,
-    score_small_groups,
     share_groups,
     split_groups,
 )
+from fastabx.limits import Limits, Strategy
 from fastabx.score import score_task
 from fastabx.verify import NaNDistanceError
 
@@ -56,14 +57,14 @@ def use_engine(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     and ``listed``: from a matrix shared by several groups, that are counted one by one or together. ``many``: from a
     list of pairs, for the unconstrained groups with a built-in distance.
     """
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME if name == "many" else ONE_BY_ONE)
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_COUNTED_TOGETHER", MANY_AT_A_TIME if name == "listed" else ONE_BY_ONE)
+    monkeypatch.setattr(Strategy, "max_pairs_in_small_group", MANY_AT_A_TIME if name == "many" else ONE_BY_ONE)
+    monkeypatch.setattr(Strategy, "max_pairs_counted_together", MANY_AT_A_TIME if name == "listed" else ONE_BY_ONE)
     launch = 0 if name == "blocks" else 2**40  # A free launch is never worth sharing, a costly one always is.
-    monkeypatch.setattr("fastabx.group.LAUNCH_COST", {"cpu": launch, "cuda": launch})
-    monkeypatch.setattr("fastabx.group.LAUNCHES_PER_CLUSTER", 1)
-    monkeypatch.setattr("fastabx.group.MAX_WASTE", 2**20)
+    monkeypatch.setattr(Strategy, "launch_cost", {"cpu": launch, "cuda": launch})
+    monkeypatch.setattr(Strategy, "launches_per_cluster", 1)
+    monkeypatch.setattr(Strategy, "max_waste", 2**20)
     if name == "gathered":
-        monkeypatch.setattr("fastabx.group.condition_columns", lambda _: [])
+        monkeypatch.setattr("fastabx.engine.plan.condition_columns", lambda _: [])
 
 
 @pytest.fixture(params=ENGINES)
@@ -119,7 +120,7 @@ def test_grouped_contributions_unmasked_vs_all_true_mask() -> None:
     dxb = torch.randn(nx, nb, generator=rng)
     mask = torch.ones(nx, na, nb)
     unmasked = grouped_contributions(dxa, dxb)
-    masked = grouped_contributions(dxa, dxb, mask)
+    masked = masked_contributions(dxa, dxb, mask)[0]
     assert_close(unmasked, masked)
 
 
@@ -129,7 +130,7 @@ def test_grouped_contributions_all_zero_mask_yields_zero() -> None:
     dxa = torch.randn(nx, na, generator=rng)
     dxb = torch.randn(nx, nb, generator=rng)
     mask = torch.zeros(nx, na, nb)
-    masked = grouped_contributions(dxa, dxb, mask)
+    masked = masked_contributions(dxa, dxb, mask)[0]
     assert torch.all(masked == 0)
 
 
@@ -141,7 +142,7 @@ def test_grouped_contributions_partial_mask_matches_hand_computed() -> None:
     dxa = torch.randn(nx, na, generator=rng)
     dxb = torch.randn(nx, nb, generator=rng)
     mask = (torch.rand(nx, na, nb, generator=rng) > keep_prob).to(dxa.dtype)
-    got = grouped_contributions(dxa, dxb, mask)
+    got = masked_contributions(dxa, dxb, mask)[0]
     # Hand-compute: per b column, sum 0.5*(1 - sign(dxa - dxb)) * mask over (nx, na).
     expected = torch.zeros(nb)
     for ib in range(nb):
@@ -177,7 +178,7 @@ def test_gather_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_reduction_flush_cols_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", ONE_BY_ONE)
+    monkeypatch.setattr(Strategy, "max_pairs_in_small_group", ONE_BY_ONE)
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     baseline_scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
@@ -375,7 +376,7 @@ def test_angular_scores_do_not_depend_on_the_norms(
 
 @pytest.mark.parametrize("null", [False, True])
 def test_inverse_norms(monkeypatch: pytest.MonkeyPatch, device: torch.device, *, null: bool) -> None:
-    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", 20)
+    monkeypatch.setattr(Limits, "max_gathered_frames", 20)
     accessor = _angular_dataset(device, null=null, scale=100).accessor
     items = np.array([7, 3, 40, 12, 5, 21, 30])
     norms = InverseNorms.read(accessor, items)
@@ -399,7 +400,7 @@ def _scores_with(
 ) -> tuple[list[float | None], list[int | None]]:
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr("fastabx.constraints.MAX_CONSTRAINT_TABLE", table)
+    monkeypatch.setattr(Limits, "max_constraint_table", table)
     try:
         return score_task(task, distance_function("euclidean"), alignment=dtw_batch, constraints=constraints)
     finally:
@@ -468,7 +469,7 @@ def test_scores_do_not_depend_on_how_groups_are_split(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, share: str, pairs_chunk: int, *, across: bool
 ) -> None:
     """Large and small groups are written at the right positions, whatever their mix and the number of chunks."""
-    monkeypatch.setattr("fastabx.group.PAIRS_CHUNK", pairs_chunk)
+    monkeypatch.setattr(Limits, "pairs_chunk", pairs_chunk)
     # Drop some items, so that the groups have different sizes.
     dataset = _sequence_dataset("euclidean", device)
     keep = [i for i in range(48) if i % 7 and i not in {0, 6, 12, 18}]
@@ -477,7 +478,7 @@ def test_scores_do_not_depend_on_how_groups_are_split(
     dataset = Dataset(dataset.labels[keep], InMemoryAccessor(indices, dataset.accessor.data, device))
     task = Task(dataset, on="phone", by=["context"], across=["speaker"] if across else None)
     max_pairs = {"none": 0, "half": find_groups(task.cells)["pairs"].median(), "all": 2**60}[share]
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", {device.type: max_pairs})
+    monkeypatch.setattr(Strategy, "max_pairs_in_small_group", {device.type: max_pairs})
     small, large = split_groups(task, distance_function("euclidean"))
     assert (len(small) > 0) == (share != "none")
     assert (len(large) > 0) == (share != "all")
@@ -570,7 +571,7 @@ def test_pairs_are_not_listed_on_cpu(tiny_dataset: Dataset, device: torch.device
 def test_pairs_are_not_listed_with_a_custom_distance_or_constraints(
     monkeypatch: pytest.MonkeyPatch, tiny_dataset: Dataset
 ) -> None:
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME)
+    monkeypatch.setattr(Strategy, "max_pairs_in_small_group", MANY_AT_A_TIME)
     task = Task(tiny_dataset, on="phone")
 
     def custom(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -590,7 +591,7 @@ def test_frames_read_at_once_are_bounded_without_changing_the_scores(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, max_frames: int, *, across: bool
 ) -> None:
     """No read is padded to more than the limit, except for a single sequence."""
-    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", max_frames)
+    monkeypatch.setattr(Limits, "max_gathered_frames", max_frames)
     dataset = _sequence_dataset("euclidean", device)
     task = Task(dataset, on="phone", by=["context"], across=["speaker"] if across else None)
     expected = [float(abx_on_cell(cell, "euclidean")) for cell in task]
@@ -612,7 +613,7 @@ def test_frames_read_at_once_are_bounded_without_changing_the_scores(
 def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FASTABX_MAX_LATTICE_ELEMENTS", "60")
     monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "7")
-    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", 40)
+    monkeypatch.setattr(Limits, "max_gathered_frames", 40)
     rng = np.random.default_rng(0)
     x, target = rng.integers(1, 9, 300), rng.integers(1, 9, 300)
     order = np.lexsort((x, target))
@@ -714,7 +715,7 @@ def _matrix_sizes(clusters: pl.DataFrame) -> list[tuple[int, int]]:
 @pytest.mark.parametrize("max_pairs", [1, 1000, 2**25])
 def test_shared_matrices_are_bounded(monkeypatch: pytest.MonkeyPatch, device: torch.device, max_pairs: int) -> None:
     use_engine(monkeypatch, "sliced")
-    monkeypatch.setattr("fastabx.group.MAX_SHARED_PAIRS", max_pairs)
+    monkeypatch.setattr(Limits, "max_shared_pairs", max_pairs)
     task = Task(_mixed_lengths_dataset(device), on="phone", by=["speaker"])
     clusters, others = share_groups(task, find_groups(task.cells, ["speaker"]))
     shared = clusters.filter(pl.len().over("cluster") > 1)
@@ -729,8 +730,8 @@ def test_shared_matrices_are_bounded(monkeypatch: pytest.MonkeyPatch, device: to
 def test_distances_between_keeps_the_order_of_its_inputs(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, kept_frames: int
 ) -> None:
-    monkeypatch.setattr("fastabx.group.MAX_KEPT_FRAMES", kept_frames)
-    monkeypatch.setattr("fastabx.group.LAUNCH_COST", {"cpu": 1, "cuda": 1})
+    monkeypatch.setattr(Limits, "max_kept_frames", kept_frames)
+    monkeypatch.setattr(Strategy, "launch_cost", {"cpu": 1, "cuda": 1})
     accessor = _mixed_lengths_dataset(device).accessor
     rng = np.random.default_rng(0)
     x, targets = rng.permutation(90)[:20], rng.integers(0, 90, 30)  # The targets may be repeated.
@@ -750,7 +751,7 @@ def test_distances_between_nothing_is_rejected(tiny_dataset: Dataset) -> None:
 @pytest.mark.parametrize("ratio", [1.25, 2.0, float("inf")])
 def test_length_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch, ratio: float) -> None:
     monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "7")
-    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", 40)
+    monkeypatch.setattr(Limits, "max_gathered_frames", 40)
     lengths = np.sort(np.random.default_rng(0).integers(1, 60, 300))
     blocks = length_blocks(lengths, ratio)
     assert [start for start, _ in blocks] == [0, *(stop for _, stop in blocks[:-1])]
@@ -793,7 +794,7 @@ def test_distances_computed_for_no_group_are_bounded(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, max_waste: int
 ) -> None:
     use_engine(monkeypatch, "sliced")
-    monkeypatch.setattr("fastabx.group.MAX_WASTE", max_waste)
+    monkeypatch.setattr(Strategy, "max_waste", max_waste)
     task = Task(_mixed_lengths_dataset(device), on="phone", by=["context", "speaker"])
     clusters, others = share_groups(task, find_groups(task.cells, ["context", "speaker"]))
     assert len(others) == 0

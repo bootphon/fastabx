@@ -1,9 +1,9 @@
 """Direct tests for ``fastabx.verify``, the CLI (``__main__``) and ``fastabx.utils``."""
 
 import json
+import re
 import subprocess
 import sys
-from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,18 +13,14 @@ import torch
 
 from fastabx.__main__ import build_parser, main
 from fastabx.accessor import InMemoryAccessor
+from fastabx.limits import InvalidEnvironmentVariableError, Limits, Tunable
 from fastabx.utils import (
-    InvalidEnvironmentVariableError,
     display_name,
-    gather_chunk_rows,
-    max_score_chunk_rows,
     print_fastabx_output,
-    reduction_flush_cols,
     with_librilight_bug,
 )
 from fastabx.verify import (
     NDIM,
-    CellErrorType,
     DuplicateConditionsError,
     EmptyDataPointsError,
     EmptyDatasetError,
@@ -33,7 +29,6 @@ from fastabx.verify import (
     InvalidLevelsError,
     LabelReservedNameError,
     LabelSuffixError,
-    LevelsErrorType,
     NonContiguousIndicesError,
     PrecomputedCellsError,
     UnknownConditionError,
@@ -238,50 +233,33 @@ def test_verify_cell_size() -> None:
         verify_cell((a, bad_sizes), (a, s), (a, s))
 
 
-def test_invalid_cell_error_unknown_value_has_no_message() -> None:
-    """Covers the no-case-matched exit of the ``match`` in ``InvalidCellError.__init__``.
-
-    Not reachable via ``verify_cell`` (which only ever passes valid enum values), but the
-    fall-through is in the source, so exercise it directly to keep branch coverage honest.
-    """
-    err = InvalidCellError(None)  # ty: ignore[invalid-argument-type]
-    assert str(err) == "None"  # ValueError(None) stringifies as 'None'
-
-
-def test_invalid_levels_error_unknown_value_has_no_message() -> None:
-    """Same no-case-matched fall-through, for ``InvalidLevelsError``."""
-    err = InvalidLevelsError(None)  # ty: ignore[invalid-argument-type]
-    assert str(err) == "None"
-
-
-def test_cell_error_type_enum_complete() -> None:
-    assert {e.name for e in CellErrorType} == {"NDIM", "FEATURE_DIM", "SIZE"}
-
-
-def test_levels_error_type_enum_complete() -> None:
-    assert {e.name for e in LevelsErrorType} == {"FORMAT", "DUPLICATES", "COLUMNS"}
-
-
 def test_ndim_constant() -> None:
     assert NDIM == 3
 
 
 @pytest.mark.parametrize(
-    ("reader", "name", "default"),
+    ("name", "default"),
     [
-        (max_score_chunk_rows, "FASTABX_MAX_SCORE_CHUNK_ROWS", 8192),
-        (gather_chunk_rows, "FASTABX_GATHER_CHUNK_ROWS", 8192),
-        (reduction_flush_cols, "FASTABX_REDUCTION_FLUSH_COLS", 262144),
+        ("max_lattice_elements", 2**26),
+        ("max_score_chunk_rows", 8192),
+        ("gather_chunk_rows", 8192),
+        ("reduction_flush_cols", 262144),
     ],
 )
-def test_chunk_env_vars_are_read_lazily(
-    monkeypatch: pytest.MonkeyPatch, reader: Callable[[], int], name: str, default: int
-) -> None:
+def test_tunable_limits_are_read_lazily(monkeypatch: pytest.MonkeyPatch, name: str, default: int) -> None:
     """Read on every use, not once at import, so setting one after ``import fastabx`` still takes effect."""
-    monkeypatch.delenv(name, raising=False)
-    assert reader() == default
-    monkeypatch.setenv(name, "7")
-    assert reader() == 7
+    variable = f"FASTABX_{name.upper()}"
+    monkeypatch.delenv(variable, raising=False)
+    assert getattr(Limits, name) == default
+    monkeypatch.setenv(variable, "7")
+    assert getattr(Limits, name) == 7
+
+
+def test_tunable_limits_are_the_documented_ones() -> None:
+    """The names of the variables are derived from the code: renaming a limit must not silently break the docs."""
+    tunable = {limit.variable for limit in vars(Limits).values() if isinstance(limit, Tunable)}
+    section = (Path(__file__).parents[1] / "docs" / "api.md").read_text(encoding="utf-8").split("{ #perf-env }")[1]
+    assert tunable == set(re.findall(r"^- `(FASTABX_\w+)`", section, flags=re.MULTILINE))
 
 
 @pytest.mark.parametrize("value", ["", "eight", "3.5", "0", "-1"])
@@ -289,7 +267,7 @@ def test_chunk_env_vars_reject_bad_values(monkeypatch: pytest.MonkeyPatch, value
     """A bad value fails where it is used, naming the variable, rather than making ``import fastabx`` raise."""
     monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", value)
     with pytest.raises(InvalidEnvironmentVariableError, match="FASTABX_GATHER_CHUNK_ROWS"):
-        gather_chunk_rows()
+        _ = Limits.gather_chunk_rows
 
 
 def test_with_librilight_bug_default_false(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,11 +315,11 @@ def test_librilight_bug_changes_frontiers(monkeypatch: pytest.MonkeyPatch) -> No
     )
 
     monkeypatch.delenv("FASTABX_WITH_LIBRILIGHT_BUG", raising=False)
-    _, end, *_ = item_frontiers(10, "onset", "offset")
+    _, end = item_frontiers(10, "onset", "offset")
     end_default = df.select(end)["end"][0]
 
     monkeypatch.setenv("FASTABX_WITH_LIBRILIGHT_BUG", "1")
-    _, end, *_ = item_frontiers(10, "onset", "offset")
+    _, end = item_frontiers(10, "onset", "offset")
     end_buggy = df.select(end)["end"][0]
     assert end_default - end_buggy == 1
 

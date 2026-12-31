@@ -94,7 +94,7 @@ def cell_indices_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> CellIndices:
     cells = (
         cells.join(cells, on=by or None, suffix="_b", how="inner" if by else "cross")  # A_by == B_by
         .filter(pl.col(on) != pl.col(f"{on}_b"), pl.col("len") >= MIN_A_LEN)  # A_on != B_on,  A_len >= MIN_A_LEN
-        .select(cs.exclude(f"{on}_x", "len", "len_b"))
+        .select(cs.exclude("len", "len_b"))
         .sort("__lookup", "__lookup_b")
         .with_columns(__lookup_x=pl.col("__lookup"))  # X and A are the same set
     )

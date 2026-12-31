@@ -13,6 +13,7 @@ from torchdtw import dtw_batch
 
 from fastabx import Dataset, Score, Task, abx_on_cell
 from fastabx.distance import (
+    BUILTIN_DISTANCES,
     DistanceName,
     IdenticalDistanceDimensionError,
     angular_distance,
@@ -27,6 +28,11 @@ NAMES: list[DistanceName] = list(get_args(DistanceName.__value__))
 KL_FLOAT32_TOL = 1e-5  # observed slack of mean-centered KL in float32 is well under this
 
 
+def test_every_distance_name_is_described() -> None:
+    """The names are repeated in ``DistanceName``, since a type checker needs literals: the two must agree."""
+    assert set(BUILTIN_DISTANCES) == set(NAMES)
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_distance_function_returns_callable(name: DistanceName) -> None:
     fn = distance_function(name)
@@ -38,7 +44,7 @@ def test_distance_function_cosine_and_angular_alias() -> None:
 
 
 def test_distance_function_unknown_raises() -> None:
-    with pytest.raises(ValueError, match=r"'bogus'\. Choose euclidean"):
+    with pytest.raises(ValueError, match=r"'bogus'\. Choose angular, cosine, euclidean"):
         distance_function("bogus")  # ty: ignore[invalid-argument-type]
 
 

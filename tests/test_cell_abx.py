@@ -10,7 +10,7 @@ from fastabx import Dataset
 from fastabx.accessor import Batch
 from fastabx.cell import MIN_A_LEN, Cell
 from fastabx.distance import DistanceName, abx_on_cell
-from fastabx.verify import CellErrorType, InvalidCellError
+from fastabx.verify import InvalidCellError
 from tests.reference import reference_abx_pooled
 
 POOLED_DISTANCES: list[DistanceName] = ["euclidean", "cosine", "angular", "kl_symmetric", "identical"]
@@ -193,7 +193,6 @@ def test_cell_post_init_ndim_error() -> None:
     with pytest.raises(InvalidCellError) as exc:
         Cell(a=bad, b=good, x=good, header="h", description="d", is_symmetric=False)
     assert "3 dimensions" in str(exc.value)
-    _ = CellErrorType.NDIM  # touch enum
 
 
 def test_cell_post_init_feature_dim_error() -> None:

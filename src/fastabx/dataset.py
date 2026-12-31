@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, cast
 
 import numpy as np
 import polars as pl
@@ -13,7 +13,8 @@ import polars.selectors as cs
 import torch
 from tqdm import tqdm
 
-from fastabx.accessor import Accessor, ArrayLike, InMemoryAccessor
+from fastabx.accessor import Accessor, ArrayLike, InMemoryAccessor, single_frame_indices
+from fastabx.limits import Limits
 from fastabx.utils import hide_progress, resolve_device, with_librilight_bug
 from fastabx.verify import EmptyDatasetError, InvalidDatasetError, InvalidFeaturesError, verify_feature_shape
 
@@ -30,10 +31,12 @@ __all__ = [
 ]
 
 
-def _is_pandas_dataframe(obj: object) -> bool:
-    """Check if ``obj`` is a pandas DataFrame without importing pandas."""
+def _from_pandas(obj: object) -> pl.DataFrame | None:
+    """Convert ``obj`` to polars if it is a pandas DataFrame, checked without importing pandas. ``None`` otherwise."""
     cls = type(obj)
-    return cls.__name__ == "DataFrame" and cls.__module__.split(".", 1)[0] == "pandas"
+    if cls.__name__ == "DataFrame" and cls.__module__.split(".", 1)[0] == "pandas":
+        return cast("pl.DataFrame", pl.from_pandas(obj))
+    return None
 
 
 def find_all_files(root: str | Path, extension: str) -> dict[str, Path]:
@@ -139,17 +142,14 @@ def item_frontiers(
     frequency: int | str | Decimal,
     onset_col: str,
     offset_col: str,
-) -> tuple[pl.Expr, pl.Expr, pl.Expr, pl.Expr]:
-    """Frontiers [start, end[ in the input features and in the concatenated ones."""
+) -> tuple[pl.Expr, pl.Expr]:
+    """``start`` and ``end`` columns: the ``[start, end[`` frontiers of each item in the features of its file."""
     frequency = decimal_frequency(frequency)
     start = (pl.col(onset_col) * frequency - Decimal("0.5")).ceil().cast(pl.Int64).alias("start")
     end = (pl.col(offset_col) * frequency - Decimal("0.5")).floor().cast(pl.Int64).alias("end")
     if not with_librilight_bug():
         end += 1
-    length = (end - start).alias("length")
-    right = length.cum_sum().alias("right")
-    left = length.cum_sum().shift(1).fill_null(0).alias("left")
-    return start, end, left, right
+    return start, end
 
 
 class FeaturesSizeError(ValueError):
@@ -179,13 +179,16 @@ class EmptyFeaturesError(ValueError):
         )
 
 
-def missing_files_error(found: set[str], to_find: set[str]) -> FileNotFoundError:
-    """Error to raise when some files are missing."""
-    return FileNotFoundError(
-        f"{len(to_find - found)} files missing to build the Dataset. "
-        f"Only {len(found & to_find)} out of {len(to_find)} have been found. "
-        "Make sure to use the correct directory and file extension."
-    )
+def verify_files_found(to_find: Collection[str], found: Collection[str]) -> None:
+    """Every file named in the item file must have been found."""
+    missing = set(to_find) - set(found)
+    if missing:
+        msg = (
+            f"{len(missing)} files missing to build the Dataset. "
+            f"Only {len(set(to_find)) - len(missing)} out of {len(set(to_find))} have been found. "
+            "Make sure to use the correct directory and file extension."
+        )
+        raise FileNotFoundError(msg)
 
 
 class NonFiniteError(ValueError):
@@ -214,29 +217,19 @@ def verify_intervals(labels: pl.DataFrame, onset_col: str, offset_col: str) -> N
         raise InvalidItemFileError(msg)
 
 
-def prepare_features(
-    features: torch.Tensor,
-    device: torch.device,
-    dtype: torch.dtype | None,
-    fileid: str | None = None,
-    dimension: int | None = None,
-) -> torch.Tensor:
-    """Validate features before and after an explicit dtype conversion."""
-    verify_feature_shape(features, dimension)
+def prepare_features(features: torch.Tensor, device: torch.device, dtype: torch.dtype | None) -> torch.Tensor:
+    """Validate tabular features before and after an explicit dtype conversion."""
+    verify_feature_shape(features)
     if not torch.isfinite(features).all():
-        raise NonFiniteError(fileid)
+        raise NonFiniteError
     converted = features.detach().to(device=device, dtype=dtype)
     if converted.dtype != features.dtype and not torch.isfinite(converted).all():
-        raise NonFiniteError(fileid)
+        raise NonFiniteError
     return converted
 
 
 class InvalidTimesError(ValueError):
     """Timestamps must be finite, sorted, and match the feature frame count."""
-
-
-# Size of the blocks of features that are checked, moved to the device and sliced at once when loading a dataset.
-LOADING_BLOCK_BYTES = 2**25
 
 
 @dataclass(frozen=True)
@@ -262,7 +255,7 @@ class SharedFrames:
     def from_items(cls, files: np.ndarray, starts: np.ndarray, ends: np.ndarray) -> Self:
         """Merge the overlapping or adjacent items of each file.
 
-        :param files: The number of the file of each item, from 0, in increasing order.
+        :param files: The number of the file of each item, from 0. The items can be in any order.
         :param starts: The start of each item in its file, non-negative.
         :param ends: The end of each item in its file.
         """
@@ -290,9 +283,9 @@ class SharedFrames:
 class FrameWriter:
     """Fill the features of a dataset with some frames of each file, file after file, through a block of features.
 
-    Files are first copied one after the other in a block, of at least ``LOADING_BLOCK_BYTES``. Once it is full, it
-    is checked, moved to the device, and all its frames to keep are gathered at once. This is much cheaper than doing
-    it for every file. The output is allocated when the first file gives the feature dimension and dtype.
+    Files are first copied one after the other in a block, of at least ``Limits.loading_block_bytes``. Once it is
+    full, it is checked, moved to the device, and all its frames to keep are gathered at once. This is much cheaper
+    than doing it for every file. The output is allocated when the first file gives the feature dimension and dtype.
 
     :param total: The total number of frames to keep.
     :param device: The device of the output.
@@ -342,7 +335,7 @@ class FrameWriter:
             if size <= block.size(0):
                 return block
         self.flush()
-        frames = max(size, LOADING_BLOCK_BYTES // (features.size(1) * features.element_size()))
+        frames = max(size, Limits.loading_block_bytes // (features.size(1) * features.element_size()))
         self._block = features.new_empty((frames, features.size(1)))
         return self._block
 
@@ -379,6 +372,46 @@ class FrameWriter:
                 raise NonFiniteError(fileid)
 
 
+def load_items[T](
+    mapping: Mapping[str, T],
+    fileids: pl.Series,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    feature_maker: Callable[[T], torch.Tensor],
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None,
+    progress: bool,
+) -> InMemoryAccessor:
+    """Load in memory on ``device`` the features of each item, given the file and the frames it covers.
+
+    Only the frames that belong to an item are kept, once each (see :py:class:`SharedFrames`). The output tensor is
+    allocated once, and filled by a :py:class:`FrameWriter`: besides it, only one file and one block of files are held.
+
+    :param mapping: What to give to ``feature_maker`` for each file.
+    :param fileids: The file of each item.
+    :param starts: The start of each item in the features of its file, non-negative.
+    :param ends: The end of each item in the features of its file, after its start.
+    """
+    names = fileids.unique().sort()
+    verify_files_found(names.to_list(), mapping)
+    files = fileids.replace_strict(names, range(len(names)), return_dtype=pl.Int64).to_numpy()
+    frames = SharedFrames.from_items(files, starts, ends)
+    last_runs = frames.per_file.cumsum().tolist()
+    writer = FrameWriter(int((frames.ends - frames.starts).sum()), device, dtype)
+    progress_bar = tqdm(names, desc="Building dataset", disable=hide_progress(progress=progress))
+    for fileid, first_run, last_run in zip(progress_bar, [0, *last_runs[:-1]], last_runs, strict=True):
+        features = feature_maker(mapping[fileid])
+        verify_feature_shape(features)
+        size = features.size(0)
+        if frames.ends[last_run - 1] > size:  # The runs are sorted, so the last one has the largest end of the file.
+            item = np.flatnonzero((fileids == fileid).to_numpy() & (ends > size))[0]
+            raise FeaturesSizeError(fileid, int(starts[item]), int(ends[item]), size)
+        writer.add(fileid, features, frames.starts[first_run:last_run], frames.ends[first_run:last_run])
+    lefts, rights = frames.item_starts, frames.item_starts + ends - starts
+    return writer.accessor(dict(enumerate(zip(lefts.tolist(), rights.tolist(), strict=True))))
+
+
 def load_data_from_item[T](
     mapping: Mapping[str, T],
     labels: pl.DataFrame,
@@ -392,49 +425,14 @@ def load_data_from_item[T](
     dtype: torch.dtype | None = None,
     progress: bool = True,
 ) -> InMemoryAccessor:
-    """Load all data in memory on ``device``.
-
-    Only the frames that belong to an item are kept, once each (see :py:class:`SharedFrames`). The output tensor is
-    allocated once, and filled by a :py:class:`FrameWriter`: besides it, only one file and one block of files are held.
-    """
+    """Load all data in memory on ``device``, for features at a constant frequency."""
     verify_intervals(labels, onset_col, offset_col)
-    metadata = labels[[file_col, onset_col, offset_col]].with_row_index()
-    frontiers = item_frontiers(frequency, onset_col, offset_col)
-    lazy = metadata.lazy().sort(file_col, maintain_order=True).with_columns(*frontiers)
-    empty = lazy.filter(pl.col("end") <= pl.col("start")).sort("index").select(file_col, onset_col, offset_col)
-    items = lazy.select("index", "start", "end", file=pl.col(file_col).rle_id())
-    by_file_lazy = lazy.select(file_col, "start", "end").group_by(file_col, maintain_order=True).agg("start", "end")
-    empty, items, by_file = pl.collect_all([empty, items, by_file_lazy])
+    frontiers = labels.select(item_frontiers(frequency, onset_col, offset_col))
+    empty = labels.filter(frontiers["end"] <= frontiers["start"])
     if not empty.is_empty():
-        raise EmptyFeaturesError(empty)
-
-    index, item_starts, item_ends, files = (
-        items[name].to_numpy().astype(np.int64) for name in ("index", "start", "end", "file")
-    )
-    frames = SharedFrames.from_items(files, item_starts, item_ends)
-    last_runs = frames.per_file.cumsum().tolist()
-    writer = FrameWriter(int((frames.ends - frames.starts).sum()), device, dtype)
-    progress_bar = tqdm(
-        by_file.iter_rows(),
-        desc="Building dataset",
-        total=len(by_file),
-        disable=hide_progress(progress=progress),
-    )
-    for (fileid, starts, ends), first_run, last_run in zip(progress_bar, [0, *last_runs[:-1]], last_runs, strict=True):
-        try:
-            source = mapping[fileid]
-        except KeyError as error:
-            raise missing_files_error(set(mapping), set(by_file[file_col].unique())) from error
-        features = feature_maker(source)
-        verify_feature_shape(features)
-        for start, end in zip(starts, ends, strict=True):
-            if end > features.size(0):
-                raise FeaturesSizeError(fileid, start, end, features.size(0))
-        writer.add(fileid, features, frames.starts[first_run:last_run], frames.ends[first_run:last_run])
-    lefts = np.empty_like(item_starts)
-    lengths = np.empty_like(item_starts)
-    lefts[index], lengths[index] = frames.item_starts, item_ends - item_starts
-    return writer.accessor(dict(enumerate(zip(lefts.tolist(), (lefts + lengths).tolist(), strict=True))))
+        raise EmptyFeaturesError(empty.select(file_col, onset_col, offset_col))
+    starts, ends = frontiers["start"].to_numpy(), frontiers["end"].to_numpy()
+    return load_items(mapping, labels[file_col], starts, ends, feature_maker, device, dtype=dtype, progress=progress)
 
 
 class TimesArrayDimensionError(ValueError):
@@ -464,6 +462,22 @@ def frames_between(times: torch.Tensor, onsets: list[Decimal], offsets: list[Dec
     return starts.tolist(), ends.tolist()
 
 
+def read_times[T](
+    source: T, time_maker: Callable[[T], torch.Tensor], fileid: str, decimals: int | None
+) -> torch.Tensor:
+    """Return the timestamps of a file, checked and rounded to ``decimals``, on CPU."""
+    times = time_maker(source).detach().to(device="cpu", dtype=torch.float64)
+    if times.ndim != 1:
+        raise TimesArrayDimensionError
+    if not torch.isfinite(times).all():
+        msg = f"Timestamps for {fileid!r} must be finite."
+        raise InvalidTimesError(msg)
+    if (times[1:] < times[:-1]).any():
+        msg = f"Timestamps for {fileid!r} must be sorted in non-decreasing order."
+        raise InvalidTimesError(msg)
+    return times if decimals is None else times.round(decimals=decimals)
+
+
 def load_data_from_item_with_times[T](
     paths_features: Mapping[str, T],
     paths_times: Mapping[str, T],
@@ -477,57 +491,46 @@ def load_data_from_item_with_times[T](
     *,
     dtype: torch.dtype | None = None,
     progress: bool = True,
-) -> tuple[dict[int, tuple[int, int]], torch.Tensor]:
-    """Load all data in memory on ``device``, using features and times array."""
+) -> InMemoryAccessor:
+    """Load all data in memory on ``device``, using features and times array.
+
+    The times of all the files are read first, to know which frames to keep before reading any feature.
+    """
     verify_intervals(labels, onset_col, offset_col)
-    metadata = labels[[file_col, onset_col, offset_col]].with_row_index()
+    verify_files_found(labels[file_col].unique().to_list(), set(paths_features) & set(paths_times))
+    scales = [kind.scale for kind in labels[[onset_col, offset_col]].dtypes if isinstance(kind, pl.Decimal)]
+    decimals = max(scales) if len(scales) == 2 else None
     by_file = (
-        metadata.sort(file_col, maintain_order=True)
+        labels[[file_col, onset_col, offset_col]]
+        .with_row_index()
         .group_by(file_col, maintain_order=True)
         .agg("index", onset_col, offset_col)
     )
-    data, all_indices, right = [], {}, 0
-    scales = [
-        column_dtype.scale
-        for column_dtype in (labels.schema[onset_col], labels.schema[offset_col])
-        if isinstance(column_dtype, pl.Decimal)
-    ]
-    decimals = max(scales) if len(scales) == 2 else None
+    starts, ends = np.empty(len(labels), dtype=np.int64), np.empty(len(labels), dtype=np.int64)
+    num_frames: dict[str, int] = {}
     for fileid, indices, onsets, offsets in tqdm(
-        by_file.iter_rows(),
-        desc="Building dataset",
-        total=len(by_file),
-        disable=hide_progress(progress=progress),
+        by_file.iter_rows(), desc="Reading times", total=len(by_file), disable=hide_progress(progress=progress)
     ):
-        try:
-            sources = paths_features[fileid], paths_times[fileid]
-        except KeyError as error:
-            raise missing_files_error(
-                set(paths_features) & set(paths_times), set(by_file[file_col].unique())
-            ) from error
-        dimension = data[0].size(1) if data else None
-        features = prepare_features(feature_maker(sources[0]), device, dtype, fileid, dimension)
-        times = time_maker(sources[1]).detach().to(device=device, dtype=torch.float64)
-        if times.ndim != 1:
-            raise TimesArrayDimensionError
-        if times.numel() != features.size(0) or not torch.isfinite(times).all():
-            msg = f"Timestamps for {fileid!r} must be finite and have one entry per feature frame."
-            raise InvalidTimesError(msg)
-        if (times[1:] < times[:-1]).any():
-            msg = f"Timestamps for {fileid!r} must be sorted in non-decreasing order."
-            raise InvalidTimesError(msg)
-        if decimals is not None:
-            times = times.round(decimals=decimals)
-        starts, ends = frames_between(times, onsets, offsets)
-        pieces = []
-        for index, onset, offset, start, end in zip(indices, onsets, offsets, starts, ends, strict=True):
-            if end <= start:
+        times = read_times(paths_times[fileid], time_maker, fileid, decimals)
+        num_frames[fileid] = len(times)
+        starts[indices], ends[indices] = frames_between(times, onsets, offsets)
+        for index, onset, offset in zip(indices, onsets, offsets, strict=True):
+            if ends[index] <= starts[index]:
                 raise TimesArrayFrontiersError(fileid, float(onset), float(offset))
-            pieces.append(features[start:end])
-            all_indices[index] = (right, right + end - start)
-            right += end - start
-        data.append(torch.cat(pieces))  # One copy per file, so that the whole file is not kept alive.
-    return all_indices, torch.cat(data, dim=0)
+
+    def aligned_features(fileid: str) -> torch.Tensor:
+        features = feature_maker(paths_features[fileid])
+        verify_feature_shape(features)
+        if features.size(0) != num_frames[fileid]:
+            msg = (
+                f"Timestamps for {fileid!r} must have one entry per feature frame, got {num_frames[fileid]} "
+                f"timestamps for {features.size(0)} frames."
+            )
+            raise InvalidTimesError(msg)
+        return features
+
+    names = {fileid: fileid for fileid in num_frames}
+    return load_items(names, labels[file_col], starts, ends, aligned_features, device, dtype=dtype, progress=progress)
 
 
 @dataclass
@@ -651,7 +654,7 @@ class Dataset:
         paths_feat = find_all_files(root_features, extension)
         paths_time = find_all_files(root_times, extension)
         resolved = resolve_device(device)
-        indices, data = load_data_from_item_with_times(
+        accessor = load_data_from_item_with_times(
             paths_feat,
             paths_time,
             labels,
@@ -664,7 +667,7 @@ class Dataset:
             dtype=dtype,
             progress=progress,
         )
-        return cls(labels=labels, accessor=InMemoryAccessor(indices, data, resolved))
+        return cls(labels=labels, accessor=accessor)
 
     @classmethod
     def from_item_and_units(
@@ -767,8 +770,8 @@ class Dataset:
             df = read_csv_labels_as_strings(source, separator, feature_columns)
         elif isinstance(source, pl.DataFrame):
             df = source
-        elif _is_pandas_dataframe(source):
-            df: pl.DataFrame = pl.from_pandas(source)  # ty: ignore[invalid-assignment]
+        elif (converted := _from_pandas(source)) is not None:
+            df = converted
         elif isinstance(source, Mapping):
             df = pl.from_dict(source)  # ty: ignore[invalid-argument-type]
         elif isinstance(source, Iterable):
@@ -777,11 +780,9 @@ class Dataset:
             msg = f"Type of given `source` in Dataset.from_dataframe is not valid: {type(source).__name__}"
             raise TypeError(msg)
         labels = df.select(cs.exclude(feature_columns))
-        indices = {i: (i, i + 1) for i in range(len(labels))}
-        features = df.select(feature_columns)
         resolved = resolve_device(device)
-        data = prepare_features(features.to_torch(), resolved, dtype)
-        return cls(labels=labels, accessor=InMemoryAccessor(indices, data, resolved))
+        data = prepare_features(df.select(feature_columns).to_torch(), resolved, dtype)
+        return cls(labels=labels, accessor=InMemoryAccessor(single_frame_indices(len(labels)), data, resolved))
 
     @classmethod
     def from_numpy(
@@ -810,8 +811,8 @@ class Dataset:
             raise ValueError(msg)
         if isinstance(labels, pl.DataFrame):
             labels_df = labels
-        elif _is_pandas_dataframe(labels):
-            labels_df: pl.DataFrame = pl.from_pandas(labels)  # ty: ignore[invalid-assignment]
+        elif (converted := _from_pandas(labels)) is not None:
+            labels_df = converted
         else:
             labels_df = pl.from_dict(labels)
         if len(array) != len(labels_df):
@@ -819,5 +820,4 @@ class Dataset:
             raise ValueError(msg)
         resolved = resolve_device(device)
         data = prepare_features(torch.tensor(array), resolved, dtype)  # A copy: the dataset never aliases `features`.
-        indices = {i: (i, i + 1) for i in range(len(labels_df))}
-        return cls(labels=labels_df, accessor=InMemoryAccessor(indices, data, resolved))
+        return cls(labels=labels_df, accessor=InMemoryAccessor(single_frame_indices(len(array)), data, resolved))

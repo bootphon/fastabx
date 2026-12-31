@@ -5,11 +5,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-import numpy as np
 import torch
 from torch import Tensor
 
-from fastabx.accessor import Accessor, ArrayLike, Batch, Reader
 from fastabx.alignment import Alignment, AlignmentName, alignment_function
 from fastabx.cell import Cell
 from fastabx.verify import verify_continuous_dtype, verify_no_nan_distance
@@ -34,21 +32,10 @@ def distance_function(distance: DistanceName | Distance) -> Distance:
             msg = "distance must be a string or a callable"
             raise TypeError(msg)
         return distance
-    match distance:
-        case "euclidean":
-            return euclidean_distance
-        case "cosine" | "angular":
-            return angular_distance
-        case "kl_symmetric":
-            return kl_symmetric_distance
-        case "identical":
-            return identical_distance
-        case _:
-            msg = (
-                f"Unknown distance: {distance!r}. Choose euclidean, cosine, angular, kl_symmetric or identical, "
-                f"or pass a callable."
-            )
-            raise ValueError(msg)
+    if distance not in BUILTIN_DISTANCES:
+        msg = f"Unknown distance: {distance!r}. Choose {', '.join(BUILTIN_DISTANCES)}, or pass a callable."
+        raise ValueError(msg)
+    return BUILTIN_DISTANCES[distance].function
 
 
 def kl_symmetric_distance(a1: Tensor, a2: Tensor, epsilon: float = 1e-6) -> Tensor:
@@ -195,51 +182,34 @@ def identical_paired(x: Tensor, y: Tensor) -> Tensor:
     return (x != y.mT).float()
 
 
-def paired_distance_function(distance: Distance) -> Distance | None:
-    """Return the paired version of a built-in distance, or ``None`` for a custom one.
-
-    A :py:class:`.Distance` compares every sequence of a batch to every sequence of another. Its paired version
-    compares the ``i``-th sequence of a ``(n, s1, d)`` batch to the ``i``-th of a ``(n, s2, d)`` one only, and
-    returns the ``(n, s1, s2)`` distances between their frames.
-    """
-    paired: dict[Distance, Distance] = {
-        kl_symmetric_distance: kl_symmetric_paired,
-        angular_distance: angular_paired,
-        euclidean_distance: euclidean_paired,
-        identical_distance: identical_paired,
-    }
-    return next((function for builtin, function in paired.items() if builtin is distance), None)
-
-
 @dataclass(frozen=True, slots=True)
-class UnitFrames:
-    """Read the features of an accessor with their frames normalized, once per read. The accessor is left unchanged."""
+class BuiltinDistance:
+    """The implementations of a distance shipped by fastabx.
 
-    accessor: Accessor
-
-    @property
-    def device(self) -> torch.device:
-        """Device of the features."""
-        return self.accessor.device
-
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
-        """Return the number of frames of each datapoint."""
-        return self.accessor.lengths(indices)
-
-    def batched(self, indices: ArrayLike) -> Batch:
-        """Gather the given datapoints, and normalize their frames."""
-        batch = self.accessor.batched(indices)
-        return Batch(unit_frames(batch.data), batch.sizes)
-
-
-def reader(accessor: Accessor, distance: Distance) -> tuple[Reader, Distance]:
-    """Return how to read features to compare many sequences to many others, and the distance between what is read.
-
-    Frames are then normalized once per read, and not once per comparison.
+    :param function: The :py:class:`.Distance`, which compares every sequence of a batch to every sequence of another.
+    :param paired: Its paired version, which compares the ``i``-th sequence of a ``(n, s1, d)`` batch to the ``i``-th
+        of a ``(n, s2, d)`` one only, and returns the ``(n, s1, s2)`` distances between their frames.
     """
-    if distance is angular_distance:
-        return UnitFrames(accessor), unit_angular_distance
-    return accessor, distance
+
+    function: Distance
+    paired: Distance
+
+
+ANGULAR = BuiltinDistance(angular_distance, angular_paired)
+
+# To add a distance, add it here and to ``DistanceName``.
+BUILTIN_DISTANCES: dict[str, BuiltinDistance] = {
+    "angular": ANGULAR,
+    "cosine": ANGULAR,  # An alias
+    "euclidean": BuiltinDistance(euclidean_distance, euclidean_paired),
+    "kl_symmetric": BuiltinDistance(kl_symmetric_distance, kl_symmetric_paired),
+    "identical": BuiltinDistance(identical_distance, identical_paired),
+}
+
+
+def paired_distance_function(distance: Distance) -> Distance | None:
+    """Return the paired version of a built-in distance, or ``None`` for a custom one."""
+    return next((builtin.paired for builtin in BUILTIN_DISTANCES.values() if builtin.function is distance), None)
 
 
 def distance_matrix(

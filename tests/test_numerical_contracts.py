@@ -11,7 +11,7 @@ from torchdtw import dtw_batch
 from fastabx import Dataset, InMemoryAccessor, Score, Task, abx_on_cell
 from fastabx.accessor import Batch
 from fastabx.distance import DistanceName, angular_distance, angular_paired, euclidean_distance, unit_frames
-from fastabx.group import grouped_distances
+from fastabx.engine.distances import grouped_distances
 
 FLOAT_DTYPES = [torch.float16, torch.bfloat16, torch.float32, torch.float64]
 

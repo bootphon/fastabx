@@ -18,7 +18,7 @@ dataset = Dataset.from_item(item, features, 50, device="cuda:1")  # second GPU
 
 The tensor holds the frames of every token: its size is
 `total number of frames × dimension × element size` (4 bytes in float32, 8 in float64). Constructors preserve
-the source dtype unless `dtype=...` requests a conversion. [`Dataset.from_item`][fastabx.Dataset.from_item] stores
+the source dtype unless `dtype=...` requests a conversion. The constructors that take an item file store
 each frame once, even when it belongs to several tokens, as with overlapping triphones. The 160 thousand triphones of
 LibriSpeech dev-clean, at 50 Hz and 768 dimensions, take 2.3 GB.
 Ten times that is probably too large for your GPU: the fix is either `device="cpu"`, or pooling (see below).

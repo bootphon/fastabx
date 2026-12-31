@@ -91,8 +91,7 @@ def invalid_entries_in_item(
         raise NoAudioError(extension, root)
     return (
         dummy_dataset_from_item(item, frequency)
-        .labels.select(pl.exclude("left", "right"))
-        .with_columns(pl.col("#file").replace_strict(lengths).alias("feature_length"))
+        .labels.with_columns(pl.col("#file").replace_strict(lengths).alias("feature_length"))
         .filter((pl.col("end") > pl.col("feature_length")) | (pl.col("end") <= pl.col("start")))
     )
 

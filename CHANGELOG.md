@@ -29,8 +29,9 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - The angular distance normalizes the frames it compares, instead of the whole dataset in place. Scoring no longer
   modifies the dataset: it can be scored with several distances in any order, and pooled afterwards. `abx_on_cell` is
   now correct on features that are not normalized.
-- `Dataset.from_item` and `Dataset.from_item_and_units` store the frames shared by overlapping items once. On the
-  triphones of LibriSpeech dev-clean, the peak GPU memory of the ZeroSpeech ABX goes from 11.9 GB to 2.8 GB.
+- `Dataset.from_item`, `Dataset.from_item_with_times` and `Dataset.from_item_and_units` store the frames shared by
+  overlapping items once. On the triphones of LibriSpeech dev-clean, the peak GPU memory of the ZeroSpeech ABX goes
+  from 11.9 GB to 2.8 GB.
   `accessor.data` is no longer the concatenation of the items: use `accessor[i]` or `accessor.batched` to read them.
 - `Task` subsamples the cells before attaching their datapoints: 6x faster on the same task, with identical cells.
 - Grouped scoring trims excess chunk padding before computing each group's frame distances.
@@ -45,7 +46,9 @@ Releases up to and including 0.8.0 predate this file and are documented at
   faster because their sequences are padded less.
 - `Dataset.from_item` allocates the output once, and checks, moves and slices the features by blocks of 32 MB
   instead of file by file. It holds at most one block and one feature file besides the output. Feature files
-  with different dtypes now raise `InvalidFeaturesError` unless `dtype=` is given.
+  with different dtypes now raise `InvalidFeaturesError` unless `dtype=` is given. The same goes for
+  `Dataset.from_item_with_times`, which first reads the times of all the files.
+- Missing files are reported before any feature is loaded.
 - `Dataset.from_item_with_times` locates each item by binary search in the timestamps, which must now be sorted in
   non-decreasing order (`InvalidTimesError` otherwise).
 - `Dataset.from_numpy` converts the array to a tensor directly instead of through a polars DataFrame, and so accepts

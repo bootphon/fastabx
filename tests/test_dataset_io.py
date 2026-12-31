@@ -30,6 +30,7 @@ from fastabx.dataset import (
     parse_times,
     read_labels,
 )
+from fastabx.limits import Limits
 from fastabx.utils import resolve_device
 from tests.conftest import accessor_data
 
@@ -303,8 +304,8 @@ def test_item_frontiers_basic() -> None:
             "offset": [Decimal("0.3"), Decimal("0.5")],
         }
     )
-    start, end, left, right = item_frontiers(10, "onset", "offset")
-    out = df.select(start, end, left, right)
+    start, end = item_frontiers(10, "onset", "offset")
+    out = df.select(start, end)
     assert out["start"].to_list() == [1, 3]
     assert out["end"].to_list() == [3, 5]  # +1 vs floor because librilight bug is off by default
 
@@ -434,7 +435,7 @@ def test_load_data_from_item_with_times_happy_path(tmp_path: Path, device: torch
             "offset": [Decimal("0.40"), Decimal("0.90")],
         }
     )
-    indices, data = load_data_from_item_with_times(
+    accessor = load_data_from_item_with_times(
         {"f1": features_path},
         {"f1": times_path},
         labels,
@@ -445,10 +446,10 @@ def test_load_data_from_item_with_times_happy_path(tmp_path: Path, device: torch
         "offset",
         device,
     )
-    assert set(indices.keys()) == {0, 1}
-    for start, end in indices.values():
+    assert set(accessor.indices) == {0, 1}
+    for start, end in accessor.indices.values():
         assert end > start
-    assert data.shape[1] == 3
+    assert accessor.data.shape[1] == 3
 
 
 def test_from_item_with_times_end_to_end(tmp_path: Path) -> None:
@@ -557,11 +558,11 @@ def test_load_data_from_item_with_times_selects_first_frame_only(tmp_path: Path,
     torch.save(torch.arange(15, dtype=torch.float32).view(5, 3), features_path)
     torch.save(torch.tensor([0.0, 1.0, 2.0, 3.0, 4.0]), times_path)
     labels = pl.DataFrame({"#file": ["f1"], "onset": [Decimal("0.0")], "offset": [Decimal("0.0")]})
-    indices, data = load_data_from_item_with_times(
+    accessor = load_data_from_item_with_times(
         {"f1": features_path}, {"f1": times_path}, labels, torch.load, torch.load, "#file", "onset", "offset", device
     )
-    assert indices == {0: (0, 1)}
-    assert data.cpu().tolist() == [[0.0, 1.0, 2.0]]  # exactly frame 0
+    assert accessor.indices == {0: (0, 1)}
+    assert accessor.data.cpu().tolist() == [[0.0, 1.0, 2.0]]  # exactly frame 0
 
 
 def test_from_item_end_to_end(tmp_path: Path) -> None:
@@ -688,7 +689,7 @@ def _files_labels(lengths: list[int], rng: np.random.Generator) -> pl.DataFrame:
 def test_items_do_not_depend_on_the_loading_blocks(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, block_bytes: int, dtype: torch.dtype | None
 ) -> None:
-    monkeypatch.setattr("fastabx.dataset.LOADING_BLOCK_BYTES", block_bytes)
+    monkeypatch.setattr(Limits, "loading_block_bytes", block_bytes)
     rng = np.random.default_rng(0)
     lengths = [5, 1, 12, 7, 3, 3, 20, 2]
     files = {f"f{i}": torch.from_numpy(rng.standard_normal((n, 3))).float() for i, n in enumerate(lengths)}
@@ -721,7 +722,7 @@ def test_items_do_not_depend_on_the_loading_blocks(
 def test_non_finite_file_is_named_among_the_files_of_its_block(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, block_bytes: int
 ) -> None:
-    monkeypatch.setattr("fastabx.dataset.LOADING_BLOCK_BYTES", block_bytes)
+    monkeypatch.setattr(Limits, "loading_block_bytes", block_bytes)
     files = {f"f{i}": torch.zeros(4, 2, dtype=torch.float64) for i in range(4)}
     labels = pl.DataFrame({"#file": list(files), "onset": [Decimal(0)] * 4, "offset": [Decimal(1)] * 4})
     mapping = {name: name for name in files}

@@ -8,6 +8,8 @@ import numpy as np
 import polars as pl
 import torch
 
+from fastabx.limits import Limits
+
 __all__ = ["Constraints", "NoConstraintsError", "constraints_all_different"]
 
 type Constraints = Iterable[pl.Expr]
@@ -52,11 +54,6 @@ def constrained_columns(constraints: list[pl.Expr], columns: list[str]) -> set[s
     return retrieved
 
 
-# Largest number of distinct (x, a, b) combinations of the constrained labels whose validity is tabulated once for
-# the whole task. Beyond that, each block of triplets evaluates the constraints on the combinations it contains.
-MAX_CONSTRAINT_TABLE = 2**22
-
-
 class ConstraintMask:
     """Evaluate :py:class:`.Constraints` on blocks of triplets, without materialising the labels of each triplet.
 
@@ -95,7 +92,7 @@ class ConstraintMask:
         self.codes = torch.from_numpy(self.codes_host).to(device)
         num_unique = len(self.unique)
         self.table = None
-        if num_unique**3 <= MAX_CONSTRAINT_TABLE:
+        if num_unique**3 <= Limits.max_constraint_table:
             every = np.arange(num_unique)
             self.table = torch.from_numpy(self.evaluate(every, every, every)).to(device)
 

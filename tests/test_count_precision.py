@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from fastabx import Batch, Cell, Dataset, Score, Task, abx_on_cell
-from fastabx.group import GroupReducer, grouped_contributions
+from fastabx.engine.count import GroupReducer, grouped_contributions, masked_contributions
 
 
 @pytest.mark.parametrize("size", [2_000_000_000, 3_000_000_000])
@@ -60,8 +60,11 @@ def test_reducer_preserves_large_sizes_and_half_counts(*, constrained: bool) -> 
 @pytest.mark.parametrize("constrained", [False, True])
 def test_grouped_reduction_preserves_half_counts(*, constrained: bool) -> None:
     dxa = torch.tensor([[0.0, 0.0, 1.0]])
-    mask = torch.ones(1, 3, 1, dtype=torch.bool) if constrained else None
-    result = grouped_contributions(dxa, torch.ones(1, 1), mask)
+    dxb = torch.ones(1, 1)
+    if constrained:
+        result, _ = masked_contributions(dxa, dxb, torch.ones(1, 3, 1, dtype=torch.bool))
+    else:
+        result = grouped_contributions(dxa, dxb)
     # Two wins and one tie: 2.5, doubled to stay an exact integer.
     assert result.dtype == torch.int64
     assert result.item() == 5

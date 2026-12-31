@@ -1,7 +1,6 @@
 """Score the ABX task for each cell and collapse the scores into a final score."""
 
 from collections.abc import Sequence
-from itertools import chain
 from pathlib import Path
 
 import polars as pl
@@ -12,15 +11,7 @@ from fastabx.alignment import Alignment, AlignmentName, alignment_function
 from fastabx.cell import INDEX_COLUMNS
 from fastabx.constraints import Constraints
 from fastabx.distance import Distance, DistanceName, distance_function
-from fastabx.group import (
-    GroupReducer,
-    constraint_mask,
-    gathered_distances,
-    matrix_distances,
-    score_small_groups,
-    share_groups,
-    split_groups,
-)
+from fastabx.engine import GroupReducer, score_groups
 from fastabx.task import Task
 from fastabx.utils import display_name, hide_progress
 from fastabx.verify import format_score_levels, verify_score_levels
@@ -95,15 +86,9 @@ def score_task(
     triplet get a ``None`` score and size.
     """
     reducer = GroupReducer(len(task), constrained=constraints is not None)
-    small, others = split_groups(task, distance, constraints=constraints)
-    clusters, single = share_groups(task, others)
-    mask = constraint_mask(task, constraints)
+    parts = score_groups(task, distance, alignment=alignment, constraints=constraints)
     with tqdm(total=len(task), desc="Scoring each cell", disable=hide_progress(progress=progress)) as pbar:
-        for part in chain(
-            score_small_groups(task, small, distance, alignment=alignment),
-            matrix_distances(task, clusters, distance, alignment=alignment, constraints=mask),
-            gathered_distances(task, single, distance, alignment=alignment, constraints=mask),
-        ):
+        for part in parts:
             reducer.add(part, is_symmetric=task.is_symmetric)
             pbar.update(len(part.positions))
     return reducer.finalize()
@@ -168,8 +153,7 @@ class Score:
 
         :param file: Path to the output CSV file.
         """
-        nested = [name for name, dtype in self.cells.schema.items() if dtype == pl.List]
-        (self.cells.select(cs.exclude(nested)) if nested else self.cells).write_csv(file)
+        self.cells.select(cs.exclude(pl.List)).write_csv(file)
 
     def details(self, *, levels: Sequence[tuple[str, ...] | str] | None = None) -> pl.DataFrame:
         """Collapse the scored cells and return the final ABX error rates and sizes for each (A, B) pairs.

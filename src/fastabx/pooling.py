@@ -2,15 +2,14 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from typing import Literal
 
 import numpy as np
 import torch
 
-from fastabx.accessor import InMemoryAccessor
+from fastabx.accessor import InMemoryAccessor, single_frame_indices
 from fastabx.dataset import Dataset
-from fastabx.utils import gather_chunk_rows
+from fastabx.limits import Limits
 from fastabx.verify import verify_continuous_dtype
 
 __all__ = ["PooledDataset", "PoolingName", "pool_dataset"]
@@ -18,34 +17,27 @@ __all__ = ["PooledDataset", "PoolingName", "pool_dataset"]
 type PoolingName = Literal["mean", "hamming"]
 
 
-def hamming_pooling(x: torch.Tensor) -> torch.Tensor:
-    """Apply the symmetric hamming window on the input Tensor."""
-    window = torch.hamming_window(x.size(0), periodic=False, device=x.device, dtype=x.dtype)
-    return (window @ x) / window.sum()
+def mean_pooling(data: torch.Tensor) -> torch.Tensor:
+    """Average the frames of a ``(n, length, dim)`` batch of sequences that all have the same length."""
+    return data.mean(dim=1)
+
+
+def hamming_pooling(data: torch.Tensor) -> torch.Tensor:
+    """Average the frames of a batch as in :py:func:`mean_pooling`, weighted by the symmetric hamming window."""
+    window = torch.hamming_window(data.size(1), periodic=False, device=data.device, dtype=data.dtype)
+    return (window @ data) / window.sum()
 
 
 def pooling_function(name: PoolingName) -> Callable[[torch.Tensor], torch.Tensor]:
     """Return the corresponding pooling function."""
     match name:
         case "mean":
-            return partial(torch.mean, dim=0)
+            return mean_pooling
         case "hamming":
             return hamming_pooling
         case _:
             msg = f"Unknown pooling: {name!r}. Choose mean or hamming."
             raise ValueError(msg)
-
-
-def pool_batch(data: torch.Tensor, name: PoolingName) -> torch.Tensor:
-    """Pool a ``(n, length, dim)`` batch of sequences that all have the same length, without padding.
-
-    Gives the same result as :py:func:`pooling_function` applied to each sequence, up to rounding: depending on the
-    device and the BLAS kernels, the batched hamming product can differ from the per-item one by a few ulps.
-    """
-    if name == "mean":
-        return data.mean(dim=1)
-    window = torch.hamming_window(data.size(1), periodic=False, device=data.device, dtype=data.dtype)
-    return torch.matmul(window, data) / window.sum()
 
 
 @dataclass
@@ -68,23 +60,22 @@ def pool_dataset(dataset: Dataset, pooling_name: PoolingName) -> PooledDataset:
     :param dataset: The dataset to pool.
     :param pooling_name: The pooling method, either "mean" or "hamming".
     """
-    pooling_function(pooling_name)  # Reject an unknown name before reading anything.
+    pool = pooling_function(pooling_name)
     source = dataset.accessor
     num_items = len(source)
     lengths = source.lengths(list(range(num_items)))
     order = np.argsort(lengths, kind="stable")
     same_length = np.split(order, np.flatnonzero(np.diff(lengths[order])) + 1)
-    max_rows = gather_chunk_rows()
+    max_rows = Limits.gather_chunk_rows
     data = None
     for bucket in same_length:
         for start in range(0, len(bucket), max_rows):
             rows = bucket[start : start + max_rows]
             batch = source.batched(rows)
             verify_continuous_dtype(batch.data)
-            pooled = pool_batch(batch.data, pooling_name)
+            pooled = pool(batch.data)
             if data is None:
                 data = pooled.new_empty((num_items, pooled.size(1)))
             data[torch.from_numpy(rows).to(data.device)] = pooled
-    indices = {i: (i, i + 1) for i in range(num_items)}
-    accessor = InMemoryAccessor(indices, data, source.device)  # ty: ignore[invalid-argument-type]
+    accessor = InMemoryAccessor(single_frame_indices(num_items), data, source.device)  # ty: ignore[invalid-argument-type]
     return PooledDataset(pooling=pooling_name, labels=dataset.labels, accessor=accessor)

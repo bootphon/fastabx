@@ -20,15 +20,15 @@ from fastabx.pooling import (
 
 
 def test_pooling_function_mean_and_hamming() -> None:
-    x = torch.arange(12, dtype=torch.float32).view(4, 3)
+    x = torch.arange(12, dtype=torch.float32).view(1, 4, 3)
     mean_fn = pooling_function("mean")
     out_mean = mean_fn(x)
-    assert out_mean.shape == (3,)
-    torch.testing.assert_close(out_mean, x.mean(dim=0))
+    assert out_mean.shape == (1, 3)
+    torch.testing.assert_close(out_mean, x.mean(dim=1))
 
     hamming_fn = pooling_function("hamming")
     out_hamming = hamming_fn(x)
-    assert out_hamming.shape == (3,)
+    assert out_hamming.shape == (1, 3)
 
 
 def test_pooling_function_unknown_raises() -> None:
@@ -37,10 +37,10 @@ def test_pooling_function_unknown_raises() -> None:
 
 
 def test_hamming_window_matches_manual() -> None:
-    x = torch.arange(8, dtype=torch.float32).view(4, 2)
-    window = torch.hamming_window(x.size(0), periodic=False)
-    expected = (window @ x) / window.sum()
-    torch.testing.assert_close(hamming_pooling(x), expected)
+    x = torch.arange(8, dtype=torch.float32).view(1, 4, 2)
+    window = torch.hamming_window(4, periodic=False)
+    expected = (window @ x[0]) / window.sum()
+    torch.testing.assert_close(hamming_pooling(x)[0], expected)
 
 
 def test_hamming_pooling_is_symmetric() -> None:
@@ -51,9 +51,9 @@ def test_hamming_pooling_is_symmetric() -> None:
     the direction of the sequence.
     """
     for length in (2, 3, 4, 5, 8):
-        x = torch.zeros(length, 1)
-        x[0, 0] = 1.0
-        torch.testing.assert_close(hamming_pooling(x), hamming_pooling(x.flip(0)))
+        x = torch.zeros(1, length, 1)
+        x[0, 0, 0] = 1.0
+        torch.testing.assert_close(hamming_pooling(x), hamming_pooling(x.flip(1)))
 
 
 def test_hamming_pooling_downweights_both_boundaries() -> None:
@@ -61,8 +61,8 @@ def test_hamming_pooling_downweights_both_boundaries() -> None:
     length = 5
     pooled = []
     for position in range(length):
-        x = torch.zeros(length, 1)
-        x[position, 0] = 1.0
+        x = torch.zeros(1, length, 1)
+        x[0, position, 0] = 1.0
         pooled.append(hamming_pooling(x).item())
     assert pooled[0] < pooled[1] < pooled[2]
     assert pooled[-1] < pooled[-2] < pooled[2]
@@ -151,5 +151,5 @@ def test_batched_pooling_matches_pooling_each_item(
     indices = {i: (end - length, end) for i, (end, length) in enumerate(zip(ends, lengths, strict=True))}
     accessor = InMemoryAccessor(indices, torch.cat(items), device)
     pooled = pool_dataset(Dataset(pl.DataFrame({"i": range(20)}), accessor), pooling)
-    expected = torch.stack([pooling_function(pooling)(x) for x in items])
+    expected = torch.cat([pooling_function(pooling)(x[None]) for x in items])
     torch.testing.assert_close(torch.cat(list(pooled.accessor)), expected, atol=4 * torch.finfo(dtype).eps, rtol=0)

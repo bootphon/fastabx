@@ -81,7 +81,7 @@ def test_item_constructor_dtypes(tmp_path: Path, dtype: torch.dtype | None, devi
 
 def _timestamp_dataset(
     times: torch.Tensor, labels: pl.DataFrame | None = None, *, device: torch.device
-) -> tuple[dict, torch.Tensor]:
+) -> InMemoryAccessor:
     """Load two frames with configurable timestamps and metadata."""
     if labels is None:
         labels = pl.DataFrame({"file": ["f"], "start": [Decimal("0.0")], "stop": [Decimal("1.00")]})
@@ -115,15 +115,15 @@ def test_timestamp_length_and_finiteness(times: torch.Tensor, device: torch.devi
 
 def test_timestamp_uses_both_boundary_precisions(device: torch.device) -> None:
     labels = pl.DataFrame({"file": ["f"], "start": [Decimal("0.1")], "stop": [Decimal("0.15")]})
-    indices, data = _timestamp_dataset(torch.tensor([0.1, 0.15]), labels, device=device)
-    assert indices == {0: (0, 2)}
-    assert data[:, 0].tolist() == [1.0, 2.0]
+    accessor = _timestamp_dataset(torch.tensor([0.1, 0.15]), labels, device=device)
+    assert accessor.indices == {0: (0, 2)}
+    assert accessor.data[:, 0].tolist() == [1.0, 2.0]
 
 
 def test_timestamp_float_metadata_is_not_rounded_to_integer(device: torch.device) -> None:
     labels = pl.DataFrame({"file": ["f"], "start": [0.1], "stop": [0.15]})
-    _, data = _timestamp_dataset(torch.tensor([0.1, 0.15], dtype=torch.float64), labels, device=device)
-    assert data.shape == (2, 1)
+    accessor = _timestamp_dataset(torch.tensor([0.1, 0.15], dtype=torch.float64), labels, device=device)
+    assert accessor.data.shape == (2, 1)
 
 
 @pytest.mark.parametrize("frequency", [0, -1, "NaN", "Infinity", "-Infinity", "nope"])
@@ -397,7 +397,7 @@ def test_timestamp_search_matches_a_mask_over_every_frame(seed: int, device: tor
             "stop": [Decimal(f"{hi:.1f}") for _, hi in bounds],
         }
     )
-    indices, data = load_data_from_item_with_times(
+    accessor = load_data_from_item_with_times(
         {"f": features},
         {"f": times},
         labels,
@@ -410,9 +410,8 @@ def test_timestamp_search_matches_a_mask_over_every_frame(seed: int, device: tor
         progress=False,
     )
     for i, (lo, hi) in enumerate(bounds):
-        start, end = indices[i]
         expected = features[(times >= float(f"{lo:.1f}")) & (times <= float(f"{hi:.1f}"))]
-        assert torch.equal(data[start:end].cpu(), expected)
+        assert torch.equal(accessor[i].cpu(), expected)
 
 
 def test_feature_files_with_different_dtypes_need_an_explicit_dtype(device: torch.device) -> None:
@@ -433,7 +432,7 @@ def _load_frames(
     *,
     device: torch.device,
     dtype: torch.dtype | None = None,
-) -> tuple[dict[int, tuple[int, int]], torch.Tensor]:
+) -> InMemoryAccessor:
     """Load the ``[start, end[`` frames of each ``(file, start, end)`` item at 50 Hz, with either loader.
 
     The times have two decimals, the scale to which the timestamps ``(frame + 0.5) / 50`` are rounded.
@@ -447,8 +446,7 @@ def _load_frames(
     )
     args = ("#file", "onset", "offset", device)
     if loader == "item":
-        accessor = load_data_from_item(files, labels, 50, lambda x: x, *args, dtype=dtype, progress=False)
-        return accessor.indices, accessor.data
+        return load_data_from_item(files, labels, 50, lambda x: x, *args, dtype=dtype, progress=False)
     times = {f: (torch.arange(len(x), dtype=torch.float64) + 0.5) / 50 for f, x in files.items()}
     return load_data_from_item_with_times(
         files, times, labels, lambda x: x, lambda x: x, *args, dtype=dtype, progress=False
@@ -460,12 +458,27 @@ def test_items_covering_part_of_their_files_are_loaded_exactly(loader: str, devi
     files = {"f1": torch.randn(100, 4), "f2": torch.randn(80, 4)}
     # Interleaved files, unsorted and overlapping items, and frames outside every item.
     bounds = [("f2", 50, 60), ("f1", 70, 75), ("f1", 10, 20), ("f2", 0, 5), ("f1", 15, 30), ("f1", 99, 100)]
-    indices, data = _load_frames(loader, files, bounds, device=device)
-    shared = 5 if loader == "item" else 0  # Frames of f1 that belong to two items, which `from_item` stores once
-    assert data.size(0) == sum(end - start for _, start, end in bounds) - shared
+    accessor = _load_frames(loader, files, bounds, device=device)
+    shared = 5  # Frames of f1 that belong to two items, stored once
+    assert accessor.data.size(0) == sum(end - start for _, start, end in bounds) - shared
     for i, (fileid, start, end) in enumerate(bounds):
-        left, right = indices[i]
-        assert torch.equal(data[left:right].cpu(), files[fileid][start:end])
+        assert torch.equal(accessor[i].cpu(), files[fileid][start:end])
+
+
+@pytest.mark.parametrize("missing", ["features", "times"])
+def test_missing_files_are_reported_before_any_reading(missing: str, device: torch.device) -> None:
+    labels = pl.DataFrame({"file": ["f1", "f2"], "start": [Decimal(0)] * 2, "stop": [Decimal(1)] * 2})
+    paths = {"features": {"f1": 0, "f2": 0}, "times": {"f1": 0, "f2": 0}}
+    del paths[missing]["f2"]
+
+    def maker(_path: int) -> torch.Tensor:
+        pytest.fail("a file has been read")
+
+    columns = ("file", "start", "stop", device)
+    with pytest.raises(FileNotFoundError, match="1 files missing"):
+        load_data_from_item_with_times(paths["features"], paths["times"], labels, maker, maker, *columns)
+    with pytest.raises(FileNotFoundError, match="1 files missing"):
+        load_data_from_item(paths[missing], labels, 1, maker, *columns)
 
 
 @pytest.mark.parametrize("loader", ["item", "times"])
@@ -480,6 +493,6 @@ def test_narrowing_overflow_inside_an_item_raises(loader: str, device: torch.dev
 @pytest.mark.parametrize("loader", ["item", "times"])
 def test_feature_maker_returning_cuda_tensors_loads_to_cpu(loader: str) -> None:
     features = torch.randn(100, 4)
-    _, data = _load_frames(loader, {"f1": features.cuda()}, [("f1", 10, 20)], device=torch.device("cpu"))
+    data = _load_frames(loader, {"f1": features.cuda()}, [("f1", 10, 20)], device=torch.device("cpu")).data
     assert data.device == torch.device("cpu")
     assert torch.equal(data, features[10:20])

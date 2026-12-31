@@ -27,23 +27,6 @@ class Batch:
         return f"Batch(data=Tensor(shape={self.data.shape}, dtype={self.data.dtype}), sizes={self.sizes})"
 
 
-class Reader(Protocol):
-    """What the scoring engine needs to read features. Every :py:class:`.Accessor` is one."""
-
-    @property
-    def device(self) -> torch.device:
-        """Device of the features."""
-        ...
-
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
-        """See :py:meth:`.Accessor.lengths`."""
-        ...
-
-    def batched(self, indices: ArrayLike) -> Batch:
-        """See :py:meth:`.Accessor.batched`."""
-        ...
-
-
 class Accessor(Protocol):
     """How the ABX pipeline reads the features of a :py:class:`.Dataset`.
 
@@ -147,3 +130,8 @@ class InMemoryAccessor:
         gathered = self.data.index_select(0, src.view(-1)).view(idx.size(0), smax, -1)
         gathered.mul_(mask.unsqueeze(-1))
         return Batch(gathered, sizes)
+
+
+def single_frame_indices(num_items: int) -> dict[int, tuple[int, int]]:
+    """Frontiers of the items of an :py:class:`InMemoryAccessor` when each one is a single frame."""
+    return {i: (i, i + 1) for i in range(num_items)}
