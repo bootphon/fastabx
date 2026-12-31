@@ -285,11 +285,10 @@ def test_integer_pooling_rejected(pooling: PoolingName) -> None:
         pool_dataset(dataset, pooling)
 
 
-def test_integer_angular_score_rejected_before_mutation() -> None:
+def test_integer_angular_score_rejected() -> None:
     dataset = Dataset.from_numpy([[1], [2], [3], [4]], {"phone": ["a", "a", "b", "b"]})
     with pytest.raises(InvalidFeatureDtypeError):
         Score(Task(dataset, on="phone"), "angular", progress=False)
-    assert not dataset.accessor.is_normalized
 
 
 @pytest.mark.parametrize("symmetric", [False, True])

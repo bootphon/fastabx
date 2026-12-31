@@ -42,7 +42,7 @@ def test_large_sizes_survive_scoring_collapse_and_csv(
 @pytest.mark.parametrize("constrained", [False, True])
 def test_reducer_preserves_large_sizes_and_half_counts(*, constrained: bool) -> None:
     reducer = GroupReducer(1, constrained=constrained)
-    size = 2**31 + 1
+    size = 2**31 + 2
     # Simulate two B columns: all successes in the first, one tie in the second (counts are doubled).
     reducer._per_b = [torch.tensor([2 * (size - 1), 1], dtype=torch.int64)]  # ruff: ignore[private-member-access]
     reducer._positions = [0]  # ruff: ignore[private-member-access]
@@ -50,7 +50,7 @@ def test_reducer_preserves_large_sizes_and_half_counts(*, constrained: bool) -> 
     if constrained:
         reducer._per_b_valid = [torch.tensor([size - 1, 1], dtype=torch.int64)]  # ruff: ignore[private-member-access]
     else:
-        reducer.sizes = [size]
+        reducer._triplets_per_b = [size // 2]  # ruff: ignore[private-member-access]
     scores, sizes = reducer.finalize()
     assert sizes == [size]
     expected = float(Fraction(1, 2 * size))
@@ -93,7 +93,7 @@ def test_flush_preserves_half_counts_across_groups() -> None:
     ]
     reducer._positions = [0, 1]  # ruff: ignore[private-member-access]
     reducer._nb = [1, 1]  # ruff: ignore[private-member-access]
-    reducer.sizes = [size, 1]
+    reducer._triplets_per_b = [size, 1]  # ruff: ignore[private-member-access]
     scores, sizes = reducer.finalize()
     assert sizes == [size, 1]
     assert scores == pytest.approx([float(Fraction(1, 2 * size)), 0.5], rel=1e-7, abs=0)

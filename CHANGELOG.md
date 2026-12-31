@@ -23,13 +23,15 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - Groups of cells that compare many of the same sequences share one matrix of distances, computed by blocks of
   sequences of similar lengths. On the phonemes of DiscoPhon English dev, ignoring the context, scoring goes from 5.4 s
   to 1.7 s within speaker and from 27 s to 8.5 s across speakers on an A40, and is about 7 to 8 times faster on CPU. A
-  custom distance is also 4 to 5 times faster on GPU, across speakers on the triphones of the same dataset. As above, a
+  custom distance is also about 3 times faster on GPU, across speakers on the triphones of the same dataset. As above, a
   score may change slightly on GPU in the cells where two distances are equal up to rounding.
 - Sequences that all have the same length are read without computing a padding mask.
-- `Dataset.from_item` and `Dataset.from_item_and_units` store the frames shared by overlapping items once, and keep
-  room for the column added by the angular distance, so that the features are normalized in place. On the triphones
-  of LibriSpeech dev-clean, the peak GPU memory of the ZeroSpeech ABX goes from 11.9 GB to 2.8 GB. `accessor.data` is
-  no longer the concatenation of the items: use `accessor[i]` or `accessor.batched` to read them.
+- The angular distance normalizes the frames it compares, instead of the whole dataset in place. Scoring no longer
+  modifies the dataset: it can be scored with several distances in any order, and pooled afterwards. `abx_on_cell` is
+  now correct on features that are not normalized.
+- `Dataset.from_item` and `Dataset.from_item_and_units` store the frames shared by overlapping items once. On the
+  triphones of LibriSpeech dev-clean, the peak GPU memory of the ZeroSpeech ABX goes from 11.9 GB to 2.8 GB.
+  `accessor.data` is no longer the concatenation of the items: use `accessor[i]` or `accessor.batched` to read them.
 - `Task` subsamples the cells before attaching their datapoints: 6x faster on the same task, with identical cells.
 - Grouped scoring trims excess chunk padding before computing each group's frame distances.
 - Win/tie counting sorts each row of X-to-A distances and locates every B by binary search, instead of building
@@ -61,6 +63,12 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - `Task` raises `InputTypeError` when `by` or `across` is a single string instead of a list.
 - The default `feature_maker` and `time_maker` load each file with `torch.load(path, map_location="cpu")`, so
   features saved from a GPU load on a CPU-only machine. They are now `None` in the signatures.
+
+### Removed
+
+- `Dataset.normalize_`, and `normalize_` and `is_normalized` in the `Accessor` protocol: an accessor only has to return
+  its features.
+- `IncompatibleNormalizationError` and `PoolingNormalizedError`, which can no longer happen.
 
 ### Fixed
 

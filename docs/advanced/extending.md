@@ -23,9 +23,6 @@ boundary frames, which are the ones most contaminated by the neighbouring units.
 [`PooledDataset`][fastabx.PooledDataset], usable anywhere a [`Dataset`][fastabx.Dataset] is. Since every sequence now
 has a single frame, the alignment is bypassed entirely, see [Performance and memory](performance.md).
 
-Pool before scoring, as above. An `"angular"` [`Score`][fastabx.Score] normalizes its dataset in place, and pooling
-one that has already been normalized is refused with a [`PoolingNormalizedError`][fastabx.PoolingNormalizedError].
-
 ## Custom alignments
 
 A [`Distance`][fastabx.Distance] compares individual frames and produces an `(n1, n2, s1, s2)` cost tensor. An
@@ -102,9 +99,7 @@ task = Task(dataset, on="#phone", by=["speaker"])
 print(abx_on_cell(task[0], "euclidean"))
 ```
 
-Unlike [`Score`][fastabx.Score], it does not normalize anything: with the default `"angular"` distance the
-features must already be L2-normalized, via [`Dataset.normalize_`][fastabx.Dataset.normalize_], or the result is
-silently wrong.
+It gives the same result as [`Score`][fastabx.Score] on that cell, up to rounding.
 
 ## Custom accessors
 
@@ -121,14 +116,12 @@ from fastabx import Batch, Dataset
 
 class MyAccessor:
     device: torch.device
-    is_normalized: bool
 
     def __len__(self) -> int: ...
     def __getitem__(self, i: int) -> torch.Tensor: ...
     def __iter__(self): ...
     def lengths(self, indices: list[int]): ...
     def batched(self, indices) -> Batch: ...
-    def normalize_(self) -> None: ...
 
 
 dataset = Dataset(labels=labels, accessor=MyAccessor(...))
@@ -138,9 +131,8 @@ The scoring engine only ever reads through `lengths` and `batched`, so those two
 be fast; `batched` is where a lazy implementation would do its I/O, gathering many indices at once. Indices
 are the row numbers of `Dataset.labels`: item `i` of the accessor describes row `i`.
 
-`normalize_` must produce the layout of `normalize_with_singularity`: nonzero frames normalized to unit
-direction with an appended 0, and zero frames mapped to the unit vector along the appended dimension. Angular
-distance then assigns zero/zero distance 0 and zero/nonzero distance 0.5.
+An accessor returns its features as they are, whatever the distance: the `"angular"` distance normalizes the frames
+it compares by itself.
 
 ## Custom distances
 
@@ -166,13 +158,9 @@ score = Score(task, manhattan)
 ```
 
 The two batches are `(n, s, d)` tensors, padded to a common length `s`; the alignment that consumes the
-lattice is the one that knows the real lengths and reads only the valid sub-block of each pair. Only the
-built-in `"angular"` and `"cosine"` names L2-normalize the dataset, so a custom distance receives the
-features exactly as they are. If a custom distance requires normalization, perform it inside the callable, without
+lattice is the one that knows the real lengths and reads only the valid sub-block of each pair. A custom distance
+receives the features exactly as they are. If it requires normalization, perform it inside the callable, without
 mutating its inputs. Functions, callable objects and callable dataclass instances are accepted.
-`Score` rejects custom distances on a dataset already normalized with
-[`Dataset.normalize_`][fastabx.Dataset.normalize_], because that normalization also appended a singularity-border
-feature and the original representation is gone. Build a fresh `Dataset`/`Task` for the custom metric.
 
 Distance and alignment outputs may use a different floating dtype from the features; chunked scoring preserves
 that dtype. Return a consistent dtype and device across calls and make each pair's result independent of the

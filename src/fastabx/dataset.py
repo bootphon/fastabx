@@ -292,8 +292,7 @@ class FrameWriter:
 
     Files are first copied one after the other in a block, of at least ``LOADING_BLOCK_BYTES``. Once it is full, it
     is checked, moved to the device, and all its frames to keep are gathered at once. This is much cheaper than doing
-    it for every file. The output is allocated when the first file gives the feature dimension and dtype. If it is of
-    floating-point dtype, it has one more column, for :py:meth:`.InMemoryAccessor.normalize_`.
+    it for every file. The output is allocated when the first file gives the feature dimension and dtype.
 
     :param total: The total number of frames to keep.
     :param device: The device of the output.
@@ -304,8 +303,7 @@ class FrameWriter:
         self.total = total
         self.device = device
         self.dtype = dtype
-        self.data: torch.Tensor | None = None  # The features, without the additional column
-        self._storage: torch.Tensor | None = None
+        self.data: torch.Tensor | None = None
         self._written = 0  # Number of frames of ``data`` already written
         self._block: torch.Tensor | None = None
         self._used = 0  # Number of frames of the block already used
@@ -320,9 +318,7 @@ class FrameWriter:
         size = features.size(0)
         if self.data is None:
             dtype = self.dtype or features.dtype
-            columns = features.size(1) + int(dtype.is_floating_point)
-            self._storage = torch.empty((self.total, columns), dtype=dtype, device=self.device)
-            self.data = self._storage[:, : features.size(1)]
+            self.data = torch.empty((self.total, features.size(1)), dtype=dtype, device=self.device)
         elif self.dtype is None and features.dtype != self.data.dtype:
             msg = (
                 f"The features of file {fileid!r} have dtype {features.dtype}, but the previous files have "
@@ -370,11 +366,9 @@ class FrameWriter:
     def accessor(self, indices: dict[int, tuple[int, int]]) -> InMemoryAccessor:
         """Finish writing, and return an accessor to the items at the given frontiers in the output."""
         self.flush()
-        if self.data is None or self._storage is None:
+        if self.data is None:
             raise EmptyDatasetError
-        if self._storage.size(1) == self.data.size(1):
-            return InMemoryAccessor(indices, self.data, self.device)
-        return InMemoryAccessor._from_storage(indices, self._storage, self.device)  # ruff: ignore[private-member-access]
+        return InMemoryAccessor(indices, self.data, self.device)
 
     def _verify_finite(self, block: torch.Tensor) -> None:
         """Raise an error that names the first file of the block with non-finite features, if there is one."""
@@ -554,11 +548,6 @@ class Dataset:
 
     def __repr__(self) -> str:
         return f"labels:\n{self.labels!r}\naccessor: {self.accessor!r}"
-
-    def normalize_(self) -> Self:
-        """L2 normalization of the data. Idempotent: a second call is a no-op."""
-        self.accessor.normalize_()
-        return self
 
     @classmethod
     def from_item(

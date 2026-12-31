@@ -22,7 +22,6 @@ from fastabx.distance import (
     identical_distance,
     kl_symmetric_distance,
 )
-from fastabx.score import IncompatibleNormalizationError
 
 NAMES: list[DistanceName] = list(get_args(DistanceName.__value__))
 KL_FLOAT32_TOL = 1e-5  # observed slack of mean-centered KL in float32 is well under this
@@ -55,9 +54,9 @@ def test_euclidean_known_values(device: torch.device) -> None:
 
 
 def test_angular_known_values(device: torch.device) -> None:
-    # orthogonal, identical, opposite — pre-normalised inputs.
-    a = torch.tensor([[[1.0, 0.0]], [[1.0, 0.0]], [[1.0, 0.0]]], device=device)  # (3, 1, 2)
-    b = torch.tensor([[[0.0, 1.0]], [[1.0, 0.0]], [[-1.0, 0.0]]], device=device)
+    # orthogonal, identical, opposite: the norms do not matter.
+    a = torch.tensor([[[1.0, 0.0]], [[3.0, 0.0]], [[1.0, 0.0]]], device=device)  # (3, 1, 2)
+    b = torch.tensor([[[0.0, 1.0]], [[1.0, 0.0]], [[-0.5, 0.0]]], device=device)
     out = angular_distance(a, b)
     assert out.shape == (3, 3, 1, 1)
     assert_close(out[0, 0, 0, 0].item(), 0.5, atol=1e-6, rtol=0)  # orthogonal -> 0.5
@@ -236,13 +235,11 @@ def test_score_repr_names_a_custom_distance(tiny_dataset: Dataset) -> None:
     assert "manhattan_distance distance" in repr(score)
 
 
-def test_custom_distance_does_not_normalize_and_is_refused_after_cosine(tiny_dataset: Dataset) -> None:
-    """Only the built-in angular names normalize; a custom distance hits the same guard afterwards."""
-    Score(Task(tiny_dataset, on="phone", by=["speaker"]), manhattan_distance)
-    assert not tiny_dataset.accessor.is_normalized
-    Score(Task(tiny_dataset, on="phone", by=["speaker"]), "angular")
-    with pytest.raises(IncompatibleNormalizationError, match="manhattan_distance"):
-        Score(Task(tiny_dataset, on="phone", by=["speaker"]), manhattan_distance)
+def test_custom_distance_receives_the_original_features_after_an_angular_score(tiny_dataset: Dataset) -> None:
+    task = Task(tiny_dataset, on="phone", by=["speaker"])
+    expected = Score(task, manhattan_distance).cells
+    Score(task, "angular")
+    assert Score(task, manhattan_distance).cells.equals(expected)
 
 
 def test_abx_on_cell_accepts_a_custom_distance(tiny_dataset: Dataset) -> None:

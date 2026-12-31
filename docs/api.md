@@ -14,7 +14,6 @@ The `from_item*` constructors of the [`Dataset`][fastabx.Dataset] all take an it
       members:
         - labels
         - accessor
-        - normalize_
         - from_dataframe
         - from_item
         - from_item_with_times
@@ -100,7 +99,6 @@ Type alias for `Literal["mean", "hamming"]`.
       members:
         - lengths
         - batched
-        - normalize_
         - __len__
         - __getitem__
         - __iter__
@@ -128,8 +126,8 @@ cost lattice. Reducing that lattice to one distance per pair of sequences is the
 [alignment](#alignment).
 
 Anywhere a `DistanceName` is accepted ([`Score`][fastabx.Score] and [`abx_on_cell`][fastabx.abx_on_cell]) a callable
-of this shape is accepted in its place. Only the built-in `"angular"` and `"cosine"` names normalize the
-dataset, so a custom distance is handed the features exactly as they are.
+of this shape is accepted in its place. It is handed the features exactly as they are: the built-in `"angular"`
+distance normalizes the frames by itself.
 
 ### Alignment { #alignment }
 
@@ -260,11 +258,9 @@ have memory to spare and the cells are small.
         - CollapseError
         - EmptyScoreError
         - IdenticalDistanceDimensionError
-        - IncompatibleNormalizationError
         - InvalidLevelsError
         - NaNDistanceError
         - NoConstraintsError
-        - PoolingNormalizedError
 
 ### ZeroSpeech ABX
 

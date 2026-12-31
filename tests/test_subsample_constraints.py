@@ -211,7 +211,7 @@ def test_subsample_across_group_caps_x_values() -> None:
 def test_apply_constraints_mask_order_matches_brute_force(*, is_symmetric: bool) -> None:
     """The flat mask must be in x-major, then a, then b order, element for element.
 
-    ``group_cells`` reshapes each cell's ``is_valid`` list to ``(nx, na, nb)``, so any permutation
+    Scoring a cell reshapes its ``is_valid`` list to ``(nx, na, nb)``, so any permutation
     inside a cell silently scrambles which triplets are kept instead of raising. The joins and the
     group-by do not preserve row order on the streaming engine, so this pins the order against an
     independent brute-force oracle rather than against a checksum, which a permutation would pass.

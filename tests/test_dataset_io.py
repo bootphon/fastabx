@@ -1,6 +1,5 @@
 """Tests for ``fastabx.dataset`` — constructors, accessors, and on-disk I/O paths."""
 
-import copy
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -13,7 +12,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from fastabx import Dataset, PooledDataset
-from fastabx.accessor import Batch, InMemoryAccessor, normalize_with_singularity
+from fastabx.accessor import Batch, InMemoryAccessor
 from fastabx.dataset import (
     EmptyFeaturesError,
     FeaturesSizeError,
@@ -32,7 +31,6 @@ from fastabx.dataset import (
     read_labels,
 )
 from fastabx.utils import resolve_device
-from fastabx.verify import InvalidFeatureDtypeError
 from tests.conftest import accessor_data
 
 
@@ -202,33 +200,6 @@ def test_in_memory_accessor_lengths_and_batched(device: torch.device) -> None:
     assert batch.data.shape == (2, 3, 2)  # padded to max length
     # Padded entries beyond actual size are zero.
     assert torch.equal(batch.data[0, 2], torch.zeros(2, device=device))
-
-
-def test_dataset_normalize_is_idempotent() -> None:
-    """Calling ``normalize_()`` twice must not double-append the singularity border."""
-    rng = np.random.default_rng(0)
-    features = rng.standard_normal((6, 3)).astype(np.float32)
-    dataset = Dataset.from_numpy(features, {"phone": ["a", "b"] * 3})
-    assert not dataset.accessor.is_normalized
-    dataset.normalize_()
-    assert dataset.accessor.is_normalized
-    width_after_first = accessor_data(dataset).shape[1]
-    data_after_first = accessor_data(dataset).clone()
-    dataset.normalize_()
-    assert accessor_data(dataset).shape[1] == width_after_first
-    torch.testing.assert_close(accessor_data(dataset), data_after_first)
-
-
-def test_normalize_with_singularity_basic_case() -> None:
-    x = torch.tensor([[3.0, 4.0], [0.0, 0.0]])
-    out = normalize_with_singularity(x.clone())
-    # Width grows by 1; first row normalised to unit; second row is the singularity.
-    assert out.shape == (2, 3)
-    torch.testing.assert_close(out[0, 0].item(), 0.6)
-    torch.testing.assert_close(out[0, 1].item(), 0.8)
-    assert out[0, 2].item() == 0
-    # Zero frames become the unit vector along the appended dimension.
-    assert torch.equal(out[1], torch.tensor([0.0, 0.0, 1.0]))
 
 
 def test_read_labels_item(tmp_path: Path) -> None:
@@ -785,41 +756,11 @@ def test_shared_frames_cover_each_item_once(items: list[tuple[int, int, int]]) -
         assert stored[at : at + e - s] == [(f, t) for t in range(s, e)]
 
 
-def _overlapping_accessor(device: torch.device, dtype: torch.dtype = torch.float32) -> InMemoryAccessor:
-    """Three items sharing some frames, one of which is null."""
+@pytest.mark.parametrize("dtype", [torch.float32, torch.int64])
+def test_loaded_features_have_no_additional_column(device: torch.device, dtype: torch.dtype) -> None:
+    """The three items share some frames, which are stored once, with nothing else."""
     features = torch.arange(24, dtype=dtype).view(8, 3)
     labels = pl.DataFrame({"#file": ["f"] * 3, "onset": map(Decimal, (2, 0, 1)), "offset": map(Decimal, (6, 3, 4))})
-    features[2] = 0
-    return load_data_from_item({"f": features}, labels, 1, lambda x: x, "#file", "onset", "offset", device)
-
-
-def test_loaded_features_are_normalized_in_place(device: torch.device) -> None:
-    accessor = _overlapping_accessor(device)
-    before = accessor.data
-    pointer, expected = before.data_ptr(), normalize_with_singularity(before.clone())
-    accessor.normalize_()
-    assert accessor.data.data_ptr() == pointer
-    assert torch.equal(accessor.data, expected)
-    accessor.normalize_()
-    assert torch.equal(accessor.data, expected)
-
-
-@pytest.mark.parametrize("kind", ["reassigned", "copied"])
-def test_normalization_follows_the_current_features(device: torch.device, kind: str) -> None:
-    """Features replaced after loading are the ones that get normalized, not those that were loaded."""
-    accessor = _overlapping_accessor(device)
-    if kind == "reassigned":
-        accessor.data = torch.add(accessor.data, 1)
-    else:
-        accessor = copy.deepcopy(accessor)
-        accessor.data[0] = 5
-    expected = normalize_with_singularity(accessor.data.clone())
-    accessor.normalize_()
-    assert torch.equal(accessor.data, expected)
-
-
-def test_no_additional_column_for_discrete_units(device: torch.device) -> None:
-    accessor = _overlapping_accessor(device, torch.int64)
-    assert accessor.data.is_contiguous()
-    with pytest.raises(InvalidFeatureDtypeError):
-        accessor.normalize_()
+    accessor = load_data_from_item({"f": features}, labels, 1, lambda x: x, "#file", "onset", "offset", device)
+    assert accessor.data.untyped_storage().nbytes() == accessor.data.numel() * accessor.data.element_size()
+    assert torch.equal(accessor.data.cpu(), features[: accessor.data.size(0)])

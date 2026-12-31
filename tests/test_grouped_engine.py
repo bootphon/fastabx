@@ -1,14 +1,11 @@
 """Equivalence and invariance tests for the grouped scoring engine (``fastabx.group``)."""
 
-import gc
 import json
 import os
 import subprocess
 import sys
-import threading
-import time
-from collections.abc import Iterable
 from functools import partial
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -23,21 +20,23 @@ from fastabx.accessor import ArrayLike
 from fastabx.constraints import constraints_all_different
 from fastabx.distance import DistanceName, IdenticalDistanceDimensionError, abx_on_cell, distance_function
 from fastabx.group import (
+    GroupDistances,
     GroupReducer,
+    InverseNorms,
     count_unique,
     distances_between,
     find_groups,
-    group_cells,
+    gathered_distances,
     grouped_contributions,
     length_blocks,
     matrix_blocks,
+    matrix_distances,
     pair_blocks,
     score_small_groups,
     share_groups,
     split_groups,
 )
 from fastabx.score import score_task
-from fastabx.utils import prefetch
 from fastabx.verify import NaNDistanceError
 
 POOLED_DISTANCES: list[DistanceName] = ["euclidean", "cosine", "kl_symmetric", "identical"]
@@ -58,7 +57,7 @@ def use_engine(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     list of pairs, for the unconstrained groups with a built-in distance.
     """
     monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME if name == "many" else ONE_BY_ONE)
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_LISTED_GROUP", MANY_AT_A_TIME if name == "listed" else ONE_BY_ONE)
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_COUNTED_TOGETHER", MANY_AT_A_TIME if name == "listed" else ONE_BY_ONE)
     launch = 0 if name == "blocks" else 2**40  # A free launch is never worth sharing, a costly one always is.
     monkeypatch.setattr("fastabx.group.LAUNCH_COST", {"cpu": launch, "cuda": launch})
     monkeypatch.setattr("fastabx.group.LAUNCHES_PER_CLUSTER", 1)
@@ -102,8 +101,6 @@ def _dataset_for_distance(distance: DistanceName, *, with_across: bool = True) -
 @pytest.mark.parametrize("with_across", [False, True])
 def test_score_task_matches_abx_on_cell(distance: DistanceName, *, with_across: bool) -> None:
     dataset = _dataset_for_distance(distance, with_across=True)
-    if distance in {"cosine", "angular"}:
-        dataset.normalize_()
     by = ["context"]
     across = ["speaker"] if with_across else []
     task = Task(dataset, on="phone", by=by, across=across)
@@ -194,9 +191,13 @@ def test_group_reducer_finalize_flushes_remainder() -> None:
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     reducer = GroupReducer(len(task))
-    distance = distance_function("euclidean")
-    for group in group_cells(task):
-        reducer.add(group, distance, alignment=dtw_batch, is_symmetric=task.is_symmetric)
+    distance = partial(distance_function("euclidean"))  # Not a built-in distance: the pairs are not listed.
+    clusters, single = share_groups(task, split_groups(task, distance)[1])
+    for part in chain(
+        matrix_distances(task, clusters, distance, alignment=dtw_batch),
+        gathered_distances(task, single, distance, alignment=dtw_batch),
+    ):
+        reducer.add(part, is_symmetric=task.is_symmetric)
     # Don't flush manually — finalize() must do it.
     scores, sizes = reducer.finalize()
     expected_scores, expected_sizes = score_task(task, distance, alignment=dtw_batch)
@@ -247,8 +248,8 @@ def test_constrained_score_sizes_equal_mask_sums() -> None:
     assert sizes == expected_sizes
 
 
-def test_group_cells_empty_task_yields_nothing() -> None:
-    """A task whose cells DataFrame is empty must produce no groups (hits the empty-loop branch).
+def test_empty_task_yields_nothing() -> None:
+    """A task whose cells DataFrame is empty must produce no groups (hits the empty-loop branches).
 
     ``Task`` now rejects an empty cells DataFrame up front (``EmptyTaskError``), so this branch is
     defensive and no longer reachable through the public constructors. The task is therefore assembled
@@ -271,83 +272,22 @@ def test_group_cells_empty_task_yields_nothing() -> None:
         dataset, cells, on="phone", by=[], across=[], is_symmetric=True, subsampler_description=""
     )
     assert len(task) == 0
-    assert list(group_cells(task)) == []
+    distance = distance_function("euclidean")
+    small, others = split_groups(task, distance)
+    clusters, single = share_groups(task, others)
+    assert list(score_small_groups(task, small, distance, alignment=dtw_batch)) == []
+    assert list(matrix_distances(task, clusters, distance, alignment=dtw_batch)) == []
+    assert list(gathered_distances(task, single, distance, alignment=dtw_batch)) == []
+    assert score_task(task, distance, alignment=dtw_batch) == ([], [])
 
 
 def test_group_reducer_constrained_without_mask_raises() -> None:
     """A constrained reducer receiving a group with no mask must raise NoConstraintsError."""
-    from fastabx.accessor import Batch
     from fastabx.constraints import NoConstraintsError
-    from fastabx.group import CellGroup
 
     reducer = GroupReducer(num_cells=1, constrained=True)
-    # Build a trivial CellGroup with no mask.
-    x = Batch(torch.zeros(2, 1, 3), torch.tensor([1, 1], dtype=torch.int32))
-    targets = Batch(torch.zeros(3, 1, 3), torch.tensor([1, 1, 1], dtype=torch.int32))
-    group = CellGroup(x=x, targets=targets, rows=[2, 1], positions=[0], mask=None)
     with pytest.raises(NoConstraintsError):
-        reducer.add(group, distance_function("euclidean"), alignment=dtw_batch, is_symmetric=False)
-
-
-def test_prefetch_yields_same_items_as_generator() -> None:
-    def gen() -> Iterable[int]:
-        yield from range(10)
-
-    assert list(prefetch(gen())) == list(range(10))
-
-
-def test_prefetch_reraises_producer_exception() -> None:
-    class BadError(RuntimeError):
-        pass
-
-    def gen() -> Iterable[int]:
-        yield 1
-        yield 2
-        raise BadError
-
-    seen: list[int] = []
-    with pytest.raises(BadError):
-        seen.extend(prefetch(gen()))
-    # We should have at least consumed the items produced before the exception.
-    assert 1 in seen
-
-
-def test_prefetch_cleans_up_producer_thread_on_early_exit() -> None:
-    """Abandoning the consumer must not leak the producer thread parked on a full queue."""
-    closed = threading.Event()
-
-    def gen() -> Iterable[int]:
-        try:
-            i = 0
-            while True:
-                yield i
-                i += 1
-        finally:
-            closed.set()  # runs when the producer's iterator is closed
-
-    before = threading.active_count()
-    it = prefetch(gen())
-    assert next(it) == 0
-    it.close()  # triggers prefetch's finally: stop, drain, join
-
-    # join() inside close() guarantees the producer is gone; the source generator is closed once
-    # its last reference is dropped. Wait for both rather than rely on exact GC timing.
-    deadline = time.time() + 5
-    while (threading.active_count() > before or not closed.is_set()) and time.time() < deadline:
-        gc.collect()
-        time.sleep(0.01)
-    assert threading.active_count() == before
-    assert closed.is_set()
-
-
-def test_prefetch_full_consumption_joins_thread() -> None:
-    """The normal path also leaves no lingering producer thread."""
-    before = threading.active_count()
-    assert list(prefetch(iter(range(20)))) == list(range(20))
-    deadline = time.time() + 5
-    while threading.active_count() > before and time.time() < deadline:
-        time.sleep(0.01)
-    assert threading.active_count() == before
+        reducer.add(GroupDistances(torch.zeros(2, 3), rows=[2, 1], positions=[0]), is_symmetric=False)
 
 
 def test_env_var_chunking_invariance_via_subprocess(tmp_path: Path) -> None:
@@ -390,10 +330,7 @@ def _sequence_dataset(distance: DistanceName, device: torch.device) -> Dataset:
         indices[i] = (cursor, cursor + length)
         cursor += length
     labels = pl.DataFrame({"phone": phones, "speaker": speakers, "context": contexts})
-    dataset = Dataset(labels, InMemoryAccessor(indices, torch.from_numpy(np.concatenate(pieces)), device))
-    if distance == "angular":
-        dataset.normalize_()
-    return dataset
+    return Dataset(labels, InMemoryAccessor(indices, torch.from_numpy(np.concatenate(pieces)), device))
 
 
 @pytest.mark.usefixtures("engine")
@@ -403,6 +340,58 @@ def test_symmetric_groups_with_dtw_match_abx_on_cell(distance: DistanceName, dev
     task = Task(_sequence_dataset(distance, device), on="phone", by=["context"])
     scores, _ = score_task(task, distance_function(distance), alignment=dtw_batch)
     assert scores == [float(abx_on_cell(cell, distance)) for cell in task]
+
+
+def _angular_dataset(
+    device: torch.device, *, null: bool, scale: float = 1.0, dtype: torch.dtype = torch.float32
+) -> Dataset:
+    """Sequences with other norms than the ones of ``_sequence_dataset``, and possibly null frames."""
+    dataset = _sequence_dataset("angular", device)
+    assert isinstance(dataset.accessor, InMemoryAccessor)
+    data = dataset.accessor.data.double()
+    if null:
+        data[::5] = 0
+    data[::2] *= scale
+    accessor = InMemoryAccessor(dataset.accessor.indices, data.to(dtype), device)
+    return Dataset(dataset.labels, accessor)
+
+
+@pytest.mark.usefixtures("engine")
+@pytest.mark.parametrize("null", [False, True])
+@pytest.mark.parametrize("scale", [1e-30, 1e-6, 1e6, 1e30])
+@pytest.mark.parametrize("across", [False, True])
+def test_angular_scores_do_not_depend_on_the_norms(
+    device: torch.device, scale: float, *, null: bool, across: bool
+) -> None:
+    """Every engine normalizes the frames, whatever their norms, and gives the scores of the frames of norm 1."""
+    speaker = ["speaker"] if across else []
+    task = Task(_angular_dataset(device, null=null, scale=scale), on="phone", by=["context"], across=speaker)
+    scores, _ = score_task(task, distance_function("angular"), alignment=dtw_batch)
+    reference = Task(
+        _angular_dataset(device, null=null, dtype=torch.float64), on="phone", by=["context"], across=speaker
+    )
+    assert scores == pytest.approx([float(abx_on_cell(cell, "angular")) for cell in reference], abs=1e-12)
+
+
+@pytest.mark.parametrize("null", [False, True])
+def test_inverse_norms(monkeypatch: pytest.MonkeyPatch, device: torch.device, *, null: bool) -> None:
+    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", 20)
+    accessor = _angular_dataset(device, null=null, scale=100).accessor
+    items = np.array([7, 3, 40, 12, 5, 21, 30])
+    norms = InverseNorms.read(accessor, items)
+    assert norms is not None
+    assert norms.has_null == null
+    batch = accessor.batched(items)
+    expected = torch.nan_to_num(1 / batch.data.norm(dim=2), posinf=0)
+    assert_close(norms.padded(torch.from_numpy(items).to(device), batch.data.size(1)), expected)
+
+
+@pytest.mark.parametrize(("scale", "dtype"), [(1e-30, torch.float32), (1e30, torch.float32), (1, torch.float16)])
+def test_no_inverse_norms_when_dot_products_are_not_safe(
+    device: torch.device, scale: float, dtype: torch.dtype
+) -> None:
+    accessor = _angular_dataset(device, null=True, scale=scale, dtype=dtype).accessor
+    assert InverseNorms.read(accessor, np.arange(len(accessor))) is None
 
 
 def _scores_with(
@@ -554,7 +543,6 @@ def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) 
         def __init__(self) -> None:
             self.inner = inner
             self.device = device
-            self.is_normalized = False
 
         def __len__(self) -> int:
             return len(self.inner)
@@ -715,6 +703,14 @@ def test_groups_share_their_launches(monkeypatch: pytest.MonkeyPatch, device: to
     assert len(calls) == len(find_groups(task.cells))
 
 
+def _matrix_sizes(clusters: pl.DataFrame) -> list[tuple[int, int]]:
+    """Return the number of distances in the matrix of each cluster, and how many the groups of the cluster have."""
+    return [
+        (len(set(chain(*cluster["index_x"]))) * len(set(chain(*cluster["targets"]))), cluster["pairs"].sum())
+        for cluster in clusters.partition_by("cluster")
+    ]
+
+
 @pytest.mark.parametrize("max_pairs", [1, 1000, 2**25])
 def test_shared_matrices_are_bounded(monkeypatch: pytest.MonkeyPatch, device: torch.device, max_pairs: int) -> None:
     use_engine(monkeypatch, "sliced")
@@ -724,7 +720,7 @@ def test_shared_matrices_are_bounded(monkeypatch: pytest.MonkeyPatch, device: to
     shared = clusters.filter(pl.len().over("cluster") > 1)
     assert len(clusters) + len(others) == len(find_groups(task.cells))
     assert (len(shared) == 0) == (max_pairs == 1)
-    assert (shared["computed"] <= 2 * max_pairs).all()
+    assert all(computed <= 2 * max_pairs for computed, _ in _matrix_sizes(shared))
     scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
 
@@ -801,6 +797,6 @@ def test_distances_computed_for_no_group_are_bounded(
     task = Task(_mixed_lengths_dataset(device), on="phone", by=["context", "speaker"])
     clusters, others = share_groups(task, find_groups(task.cells, ["context", "speaker"]))
     assert len(others) == 0
-    waste = clusters.group_by("cluster").agg(pl.col("computed").first() / pl.col("pairs").sum())["computed"]
-    assert waste.max() == 1 if max_waste == 1 else (waste > 1).any()
-    assert (waste <= max_waste).all()
+    waste = [computed / needed for computed, needed in _matrix_sizes(clusters)]
+    assert max(waste) == 1 if max_waste == 1 else max(waste) > 1
+    assert max(waste) <= max_waste

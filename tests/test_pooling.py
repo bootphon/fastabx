@@ -1,5 +1,6 @@
 """Tests for ``fastabx.pooling``."""
 
+from itertools import starmap
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,6 @@ from fastabx.accessor import InMemoryAccessor
 from fastabx.pooling import (
     PooledDataset,
     PoolingName,
-    PoolingNormalizedError,
     hamming_pooling,
     pool_dataset,
     pooling_function,
@@ -103,12 +103,11 @@ def test_pooling_mean_of_constant_sequence(device: torch.device) -> None:
         torch.testing.assert_close(item.squeeze(0), torch.ones(d, device=device))
 
 
-def test_pool_dataset_rejects_normalized_dataset(tiny_dataset: Dataset) -> None:
-    """Pooling after an angular Score is refused: the new accessor would lose ``is_normalized``."""
+def test_pooling_is_the_same_after_an_angular_score(tiny_dataset: Dataset) -> None:
+    before = pool_dataset(tiny_dataset, "mean")
     Score(Task(tiny_dataset, on="phone", by=["speaker"]), "angular")
-    assert tiny_dataset.accessor.is_normalized
-    with pytest.raises(PoolingNormalizedError):
-        pool_dataset(tiny_dataset, "mean")
+    after = pool_dataset(tiny_dataset, "mean")
+    assert all(starmap(torch.equal, zip(before.accessor, after.accessor, strict=True)))
 
 
 @pytest.mark.parametrize("files", [("a", "a", "z"), ("z", "z", "a"), ("z", "a", "z")])

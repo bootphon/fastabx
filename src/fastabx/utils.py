@@ -2,9 +2,7 @@
 
 import json
 import os
-import queue
-import threading
-from collections.abc import Generator, Iterable, Mapping
+from collections.abc import Mapping
 
 import torch
 
@@ -90,42 +88,3 @@ def print_fastabx_output(score: float, output: str = "text", **kwargs: JSONValue
         case _:
             formatted = f"ABX error rate: {score:.3%}"
     print(formatted)
-
-
-def prefetch[T](iterable: Iterable[T], maxsize: int = 1) -> Generator[T, None, None]:
-    """Wrap an iterable, producing items ahead of consumption in a background thread.
-
-    The producer thread is always cleaned up. On normal completion it ends on its own; if the
-    consumer stops early (``break``, an exception, or the generator being closed), the ``finally``
-    sets ``stop`` and drains the queue until the producer's guaranteed final sentinel, so no thread
-    is left parked on a full ``put``.
-    """
-    q = queue.Queue(maxsize=maxsize)
-    sentinel = object()
-    stop = threading.Event()
-
-    def producer() -> None:
-        try:
-            for item in iterable:
-                if stop.is_set():
-                    break
-                q.put(item)
-        except Exception as e:  # ruff: ignore[blind-except]
-            q.put(e)
-        finally:
-            q.put(sentinel)
-
-    thread = threading.Thread(target=producer, daemon=True)
-    thread.start()
-    consumed_sentinel = False
-    try:
-        while (item := q.get()) is not sentinel:
-            if isinstance(item, Exception):
-                raise item
-            yield item
-        consumed_sentinel = True
-    finally:
-        stop.set()
-        while not consumed_sentinel and q.get() is not sentinel:
-            pass  # drain so a producer blocked on a full put can finish and exit
-        thread.join()

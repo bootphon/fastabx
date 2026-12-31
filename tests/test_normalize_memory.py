@@ -1,4 +1,4 @@
-"""Compare peak CPU memory between old and new normalize_with_singularity implementations."""
+"""Compare the peak CPU memory of ``unit_frames`` to an older implementation, and check that inputs are left alone."""
 
 import math
 from collections.abc import Callable
@@ -7,7 +7,7 @@ import torch
 from torch.profiler import ProfilerActivity, profile
 from torch.testing import assert_close
 
-from fastabx.accessor import normalize_with_singularity
+from fastabx.distance import unit_frames
 
 
 def normalize_with_singularity_old(x: torch.Tensor, eps: float = 1e-12) -> torch.Tensor:
@@ -39,7 +39,7 @@ def test_normalize_memory_cpu() -> None:
     data = torch.randn(n, d)
     data[::10] = 0  # inject some zero vectors
     result_old, peak_old = peak_cpu_memory_bytes(normalize_with_singularity_old, data.clone())
-    result_new, peak_new = peak_cpu_memory_bytes(normalize_with_singularity, data.clone())
+    result_new, peak_new = peak_cpu_memory_bytes(unit_frames, data.clone())
     nonzero = data.any(dim=1)
     assert_close(result_old[nonzero, :-1], result_new[nonzero, :-1])
     assert torch.equal(result_new[nonzero, -1], torch.zeros(int(nonzero.sum())))
@@ -52,12 +52,11 @@ def test_normalize_memory_cpu() -> None:
 
 
 def test_normalize_does_not_modify_its_input(device: torch.device) -> None:
-    """The border forces a new tensor anyway, so the input is left alone rather than normalized in place."""
     torch.manual_seed(0)
     data = torch.randn(64, 8, device=device)
     data[::7] = 0  # zero vectors take the singularity branch
     before = data.clone()
-    out = normalize_with_singularity(data)
+    out = unit_frames(data)
     assert out.shape == (64, 9)
     assert torch.equal(data, before)
 
@@ -65,8 +64,7 @@ def test_normalize_does_not_modify_its_input(device: torch.device) -> None:
 def test_score_does_not_modify_a_caller_owned_tensor(device: torch.device) -> None:
     """A Dataset built around a tensor the caller still holds must not have it rewritten by Score.
 
-    ``InMemoryAccessor`` deliberately does not copy when the data is already on the target device, so
-    before this guarantee the angular distance normalized the caller's own tensor in place.
+    ``InMemoryAccessor`` deliberately does not copy when the data is already on the target device.
     """
     import polars as pl
 
@@ -76,11 +74,8 @@ def test_score_does_not_modify_a_caller_owned_tensor(device: torch.device) -> No
     torch.manual_seed(0)
     data = torch.randn(12, 5, device=device)
     before = data.clone()
-    dataset = Dataset(
-        labels=pl.DataFrame({"phone": ["a", "b"] * 6, "speaker": ["s0", "s0", "s1", "s1"] * 3}),
-        accessor=InMemoryAccessor({i: (i, i + 1) for i in range(12)}, data, device),
-    )
+    accessor = InMemoryAccessor({i: (i, i + 1) for i in range(12)}, data, device)
+    dataset = Dataset(pl.DataFrame({"phone": ["a", "b"] * 6, "speaker": ["s0", "s0", "s1", "s1"] * 3}), accessor)
     Score(Task(dataset, on="phone", by=["speaker"]), "angular", progress=False)
     assert torch.equal(data, before)
-    # The dataset itself is still normalized in place: its accessor swaps in the wider tensor.
-    assert dataset.accessor.is_normalized
+    assert accessor.data is data

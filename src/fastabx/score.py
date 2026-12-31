@@ -14,19 +14,18 @@ from fastabx.constraints import Constraints
 from fastabx.distance import Distance, DistanceName, distance_function
 from fastabx.group import (
     GroupReducer,
-    cluster_distances,
-    group_cells,
-    score_listed_clusters,
+    constraint_mask,
+    gathered_distances,
+    matrix_distances,
     score_small_groups,
     share_groups,
-    split_clusters,
     split_groups,
 )
 from fastabx.task import Task
-from fastabx.utils import display_name, hide_progress, prefetch
+from fastabx.utils import display_name, hide_progress
 from fastabx.verify import format_score_levels, verify_score_levels
 
-__all__ = ["CollapseError", "EmptyScoreError", "IncompatibleNormalizationError", "Score"]
+__all__ = ["CollapseError", "EmptyScoreError", "Score"]
 
 
 def pl_weighted_mean(value_col: str, weight_col: str) -> pl.Expr:
@@ -66,17 +65,6 @@ class EmptyScoreError(Exception):
         )
 
 
-class IncompatibleNormalizationError(Exception):
-    """The dataset was already L2-normalized for a previous angular score and cannot be reused for this distance."""
-
-    def __init__(self, distance_name: str) -> None:
-        super().__init__(
-            f"The dataset has been L2-normalized (with a singularity border) by a previous cosine/angular "
-            f"Score and its features are no longer in their original space. Computing {distance_name!r} on it "
-            f"would be silently wrong. Build a fresh Dataset/Task for this distance."
-        )
-
-
 def score_details(cells: pl.DataFrame, *, levels: Sequence[tuple[str, ...] | str] | None) -> pl.DataFrame:
     """Collapse the scored cells and return the final scores and sizes for each (A, B) pairs."""
     if levels is None:
@@ -109,20 +97,15 @@ def score_task(
     reducer = GroupReducer(len(task), constrained=constraints is not None)
     small, others = split_groups(task, distance, constraints=constraints)
     clusters, single = share_groups(task, others)
-    listed, sliced = split_clusters(task, clusters, constraints=constraints)
+    mask = constraint_mask(task, constraints)
     with tqdm(total=len(task), desc="Scoring each cell", disable=hide_progress(progress=progress)) as pbar:
-        for positions, doubled, triplets in chain(
+        for part in chain(
             score_small_groups(task, small, distance, alignment=alignment),
-            score_listed_clusters(task, listed, distance, alignment=alignment),
+            matrix_distances(task, clusters, distance, alignment=alignment, constraints=mask),
+            gathered_distances(task, single, distance, alignment=alignment, constraints=mask),
         ):
-            reducer.add_cells(positions, doubled, triplets)
-            pbar.update(len(positions))
-        for part in cluster_distances(task, sliced, distance, alignment=alignment, constraints=constraints):
-            reducer.add_distances(part, is_symmetric=task.is_symmetric)
+            reducer.add(part, is_symmetric=task.is_symmetric)
             pbar.update(len(part.positions))
-        for group in prefetch(group_cells(task, constraints=constraints, groups=single)):
-            reducer.add(group, distance, alignment=alignment, is_symmetric=task.is_symmetric)
-            pbar.update(len(group.positions))
     return reducer.finalize()
 
 
@@ -136,13 +119,6 @@ class Score:
 
     The full scoring runs eagerly in ``__init__``: constructing a ``Score`` is the expensive step,
     and ``collapse``/``details`` afterwards are cheap.
-
-    .. warning::
-        Constructing a ``Score`` with the ``"cosine"``/``"angular"`` distance **mutates the
-        shared** ``task.dataset`` **in place**: it L2-normalizes the features and appends the
-        singularity-border column, so the dataset's feature dimension grows by one and
-        ``task.dataset.accessor.is_normalized`` becomes ``True``.
-        If you need the original features back, keep a separate, un-normalized ``Dataset``.
 
     :param task: The :py:class:`.Task` to score.
     :param distance_name: The distance to use, either the name of a built-in one ("euclidean", "cosine",
@@ -167,10 +143,6 @@ class Score:
         self.alignment = alignment
         distance = distance_function(distance_name)
         align = alignment_function(alignment)
-        if isinstance(distance_name, str) and distance_name in {"cosine", "angular"}:
-            task.dataset.normalize_()
-        elif task.dataset.accessor.is_normalized:
-            raise IncompatibleNormalizationError(display_name(distance_name))
         scores, sizes = score_task(task, distance, alignment=align, constraints=constraints, progress=progress)
         self._cells = task.cells.select(cs.exclude("description", "header")).with_columns(
             score=pl.Series(scores, dtype=pl.Float64), size=pl.Series(sizes, dtype=pl.Int64)

@@ -21,8 +21,8 @@ from fastabx.distance import (
     IdenticalDistanceDimensionError,
     abx_on_cell,
 )
-from fastabx.pooling import PooledDataset, PoolingName, PoolingNormalizedError, pool_dataset
-from fastabx.score import CollapseError, EmptyScoreError, IncompatibleNormalizationError, Score
+from fastabx.pooling import PooledDataset, PoolingName, pool_dataset
+from fastabx.score import CollapseError, EmptyScoreError, Score
 from fastabx.subsample import Subsampler
 from fastabx.task import Task
 from fastabx.utils import InvalidEnvironmentVariableError
@@ -68,7 +68,6 @@ __all__ = [
     "FrequencyTypeError",
     "IdenticalDistanceDimensionError",
     "InMemoryAccessor",
-    "IncompatibleNormalizationError",
     "InputTypeError",
     "InvalidCellError",
     "InvalidDatasetError",
@@ -89,7 +88,6 @@ __all__ = [
     "NonFiniteError",
     "PooledDataset",
     "PoolingName",
-    "PoolingNormalizedError",
     "PrecomputedCellsError",
     "Score",
     "Subsampler",

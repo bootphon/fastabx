@@ -9,18 +9,25 @@ from torch.testing import assert_close
 from torchdtw import dtw_batch
 
 from fastabx import Dataset, InMemoryAccessor, Score, Task, abx_on_cell
-from fastabx.accessor import Batch, normalize_with_singularity
-from fastabx.distance import DistanceName, angular_distance, euclidean_distance
+from fastabx.accessor import Batch
+from fastabx.distance import DistanceName, angular_distance, angular_paired, euclidean_distance, unit_frames
 from fastabx.group import grouped_distances
 
 FLOAT_DTYPES = [torch.float16, torch.bfloat16, torch.float32, torch.float64]
 
 
+def angular_between(features: torch.Tensor, *, paired: bool) -> torch.Tensor:
+    """Angular distances between all the given frames, with the paired version of the distance or not."""
+    if paired:
+        return angular_paired(features[None], features[None])[0]
+    return angular_distance(features[:, None], features[:, None])[:, :, 0, 0]
+
+
 @pytest.mark.parametrize("dtype", FLOAT_DTYPES)
-def test_angular_zero_semantics(dtype: torch.dtype, device: torch.device) -> None:
+@pytest.mark.parametrize("paired", [False, True])
+def test_angular_zero_semantics(dtype: torch.dtype, device: torch.device, *, paired: bool) -> None:
     features = torch.tensor([[0, 0], [0, 0], [1, 0], [0, 1], [-1, 0], [1, 1]], dtype=dtype, device=device)
-    normalized = normalize_with_singularity(features)[:, None, :]
-    distances = angular_distance(normalized, normalized)[:, :, 0, 0]
+    distances = angular_between(features, paired=paired)
     assert torch.equal(distances[:2, :2], torch.zeros_like(distances[:2, :2]))
     # Zero/nonzero is exactly the orthogonal-pair value: 0.5 up to the rounding of acos(0) / pi.
     orthogonal = distances[2, 3]
@@ -44,7 +51,7 @@ def test_normalization_preserves_directions_at_extreme_scales(
     }[scale_kind]
     features = torch.tensor([[scale, scale], [-scale, scale], [0, 0]], dtype=dtype, device=device)
     original = features.clone()
-    normalized = normalize_with_singularity(features)
+    normalized = unit_frames(features)
     expected = torch.tensor(
         [[1 / math.sqrt(2), 1 / math.sqrt(2)], [-1 / math.sqrt(2), 1 / math.sqrt(2)], [0, 0]],
         dtype=dtype,
@@ -54,8 +61,31 @@ def test_normalization_preserves_directions_at_extreme_scales(
     assert torch.isfinite(normalized).all()
     assert_close(normalized[:, :-1], expected)
     assert torch.equal(features, original)
-    distances = angular_distance(normalized[:, None, :], normalized[:, None, :])
-    assert distances[0, 1].item() == pytest.approx(0.5, abs=torch.finfo(dtype).eps)
+    for paired in (False, True):
+        distances = angular_between(features, paired=paired)
+        assert distances[0, 1].item() == pytest.approx(0.5, abs=torch.finfo(dtype).eps)
+        assert distances[2].tolist() == pytest.approx([0.5, 0.5, 0], abs=torch.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("scales", [(1, 1), (1e-6, 1e6), (1e-11, 1e11), (1e-30, 1), (1e30, 1e30), (1e-30, 1e30)])
+@pytest.mark.parametrize("with_null", [False, True])
+def test_angular_does_not_depend_on_the_norms(
+    scales: tuple[float, float], device: torch.device, *, with_null: bool
+) -> None:
+    """Frames are normalized in one or two steps, or not at all by the paired distance, depending on their norms."""
+    torch.manual_seed(0)
+    features = torch.randn(8, 5, dtype=torch.float64)
+    if with_null:
+        features[::3] = 0
+    units = features / features.norm(dim=1, keepdim=True).clamp(min=1e-300)
+    expected = (units @ units.T).clamp(-1, 1).acos() / math.pi
+    null = features.norm(dim=1) == 0
+    expected[null[:, None] & null] = 0
+    features[:4] *= scales[0]
+    features[4:] *= scales[1]
+    for paired in (False, True):
+        distances = angular_between(features.float().to(device), paired=paired)
+        assert_close(distances.cpu(), expected.float(), rtol=0, atol=2e-4)  # acos is not precise around 1
 
 
 @pytest.mark.parametrize("chunk_rows", [1, 2, 3, 8192])

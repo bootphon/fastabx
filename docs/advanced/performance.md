@@ -23,9 +23,10 @@ each frame once, even when it belongs to several tokens, as with overlapping tri
 LibriSpeech dev-clean, at 50 Hz and 768 dimensions, take 2.3 GB.
 Ten times that is probably too large for your GPU: the fix is either `device="cpu"`, or pooling (see below).
 
-One thing to add: the `"angular"` and `"cosine"` distances L2-normalize the dataset **in place** and append a
-singularity column. Datasets built by [`Dataset.from_item`][fastabx.Dataset.from_item] keep room for this column. For
-the other constructors the tensor is copied one dimension wider, which temporarily doubles its memory.
+Scoring never modifies this tensor nor copies it as a whole, so the same dataset can be scored with several distances,
+in any order. The `"angular"` and `"cosine"` distances L2-normalize the frames they compare, each time they are read.
+This only takes memory for a copy of the sequences that are being compared. The small groups scored many at a time on
+GPU read the same frames over and over: the norm of each frame is computed once instead, and stored as a single number.
 
 ## While scoring
 
@@ -62,7 +63,8 @@ target rows. Lower the first on an out-of-memory error. The alignment may alloca
 same order as the lattice.
 
 **Counting.** The ABX decisions are counted without building the `nx × na × nb` triplets: each row of X-to-A
-distances is sorted once, and every B is located in it by binary search. With [`Constraints`][fastabx.Constraints],
+distances is sorted once, and every B is located in it by binary search. On GPU, small groups are counted many at a time
+by sorting the list of all their pairs instead, including the ones that share a matrix. With [`Constraints`][fastabx.Constraints],
 the triplets are compared in chunks of 2<sup>24</sup>. The constraints are evaluated once per distinct combination
 of the labels they use, not once per triplet.
 
