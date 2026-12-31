@@ -191,14 +191,14 @@ def test_reduction_flush_cols_invariance(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_group_reducer_finalize_flushes_remainder() -> None:
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
-    reducer = GroupReducer(len(task))
+    reducer = GroupReducer(len(task), is_symmetric=task.is_symmetric)
     distance = partial(distance_function("euclidean"))  # Not a built-in distance: the pairs are not listed.
     clusters, single = share_groups(task, split_groups(task, distance)[1])
     for part in chain(
         matrix_distances(task, clusters, distance, alignment=dtw_batch),
         gathered_distances(task, single, distance, alignment=dtw_batch),
     ):
-        reducer.add(part, is_symmetric=task.is_symmetric)
+        reducer.add(part)
     # Don't flush manually — finalize() must do it.
     scores, sizes = reducer.finalize()
     expected_scores, expected_sizes = score_task(task, distance, alignment=dtw_batch)
@@ -286,9 +286,9 @@ def test_group_reducer_constrained_without_mask_raises() -> None:
     """A constrained reducer receiving a group with no mask must raise NoConstraintsError."""
     from fastabx.constraints import NoConstraintsError
 
-    reducer = GroupReducer(num_cells=1, constrained=True)
+    reducer = GroupReducer(num_cells=1, is_symmetric=False, constrained=True)
     with pytest.raises(NoConstraintsError):
-        reducer.add(GroupDistances(torch.zeros(2, 3), rows=[2, 1], positions=[0]), is_symmetric=False)
+        reducer.add(GroupDistances(torch.zeros(2, 3), rows=[2, 1], positions=[0]))
 
 
 def test_env_var_chunking_invariance_via_subprocess(tmp_path: Path) -> None:

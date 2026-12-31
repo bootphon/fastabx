@@ -1,25 +1,25 @@
 exclude: uv.lock
 repos:
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v6.0.0
+  rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
   hooks:
     - id: end-of-file-fixer
     - id: trailing-whitespace
 - repo: https://github.com/zizmorcore/zizmor-pre-commit
-  rev: v1.32.0
+  rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8  # frozen: v1.33.1
   hooks:
     - id: zizmor
 - repo: https://github.com/crate-ci/typos
-  rev: v1.52.0
+  rev: 530a344fe896d73d3051f14d9985d10463c95fba  # frozen: v1.53.0
   hooks:
     - id: typos
 - repo: https://github.com/tombi-toml/tombi-pre-commit
-  rev: v1.9.9
+  rev: 1066584123cce44a99b4818c2b2c4a7e732ff8e9  # frozen: v1.11.3
   hooks:
     - id: tombi-format
     - id: tombi-lint
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.17.3
+  rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # frozen: v0.17.8
   hooks:
     - id: ruff-check
       args: [ --fix ]
@@ -33,12 +33,12 @@ repos:
       additional_dependencies: [nbconvert]
       types: [jupyter]
 - repo: https://github.com/astral-sh/uv-pre-commit
-  rev: 0.13.7
+  rev: 81f5f4cd875cc74ecfdfae601ae47d3fd200ad8d  # frozen: 0.13.10
   hooks:
     - id: uv-lock
     - id: uv-audit
 - repo: https://github.com/astral-sh/ty-pre-commit
-  rev: v0.0.96
+  rev: fd00f93b7c358efd655079ccb094c0dc2afef32b  # frozen: v1.0.0
   hooks:
     - id: ty
       args: [ --group=test ]

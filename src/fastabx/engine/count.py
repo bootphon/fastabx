@@ -284,7 +284,8 @@ class GroupReducer:
     groups are tiny (``nx ≈ na ≈ 2``), as in the across-speaker task.
     """
 
-    def __init__(self, num_cells: int, *, constrained: bool = False) -> None:
+    def __init__(self, num_cells: int, *, is_symmetric: bool, constrained: bool = False) -> None:
+        self.is_symmetric = is_symmetric  # Whether X and A are the same set, in every group
         self.constrained = constrained
         self.scores = torch.full((num_cells,), float("nan"), dtype=torch.float64)  # per-cell score, by position
         self.sizes: list[int | None] = [0] * num_cells
@@ -297,11 +298,10 @@ class GroupReducer:
         self._any_nan: Tensor | None = None
         self._flush_cols = Limits.reduction_flush_cols
 
-    def add(self, group: GroupDistances | CellCounts, *, is_symmetric: bool) -> None:
+    def add(self, group: GroupDistances | CellCounts) -> None:
         """Register a group: keep its per-B counts, record per-cell metadata, flush if full.
 
         :param group: The group's distances, which are modified in place, or cells that are already counted.
-        :param is_symmetric: Whether the group is symmetric (X == A) or not.
         """
         if isinstance(group, CellCounts):
             self.add_counts(group)
@@ -313,7 +313,7 @@ class GroupReducer:
         self._any_nan = has_nan if self._any_nan is None else self._any_nan | has_nan
         na, nx = group.rows[0], distances.size(0)
         dxa = distances[:, :na]
-        if is_symmetric:
+        if self.is_symmetric:
             dxa.fill_diagonal_(float("inf"))
 
         if group.mask is None:
@@ -325,7 +325,7 @@ class GroupReducer:
 
         self._positions.extend(group.positions)
         self._nb.extend(group.rows[1:])
-        self._triplets_per_b.extend([na * ((na - 1) if is_symmetric else nx)] * len(group.positions))
+        self._triplets_per_b.extend([na * ((na - 1) if self.is_symmetric else nx)] * len(group.positions))
         self._cols += distances.size(1) - na
         if self._cols >= self._flush_cols:
             self.flush()

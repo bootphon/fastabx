@@ -41,7 +41,7 @@ def test_large_sizes_survive_scoring_collapse_and_csv(
 
 @pytest.mark.parametrize("constrained", [False, True])
 def test_reducer_preserves_large_sizes_and_half_counts(*, constrained: bool) -> None:
-    reducer = GroupReducer(1, constrained=constrained)
+    reducer = GroupReducer(1, is_symmetric=False, constrained=constrained)
     size = 2**31 + 2
     # Simulate two B columns: all successes in the first, one tie in the second (counts are doubled).
     reducer._per_b = [torch.tensor([2 * (size - 1), 1], dtype=torch.int64)]  # ruff: ignore[private-member-access]
@@ -87,7 +87,7 @@ def test_float16_counts_do_not_overflow_in_grouped_or_single_cell_scoring() -> N
 
 
 def test_flush_preserves_half_counts_across_groups() -> None:
-    reducer = GroupReducer(2)
+    reducer = GroupReducer(2, is_symmetric=False)
     size = 2**31
     # A large group's half-count must survive concatenation with a small group (counts are doubled).
     reducer._per_b = [  # ruff: ignore[private-member-access]

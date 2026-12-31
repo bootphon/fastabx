@@ -105,7 +105,12 @@ def test_chunking_preserves_custom_result_dtype(
         return 1 + euclidean_distance(a.double(), b.double()) * 1e-9
 
     result = grouped_distances(
-        Batch(x, sx), Batch(targets, sy), precise_distance, alignment=dtw_batch, max_rows=chunk_rows
+        Batch(x, sx),
+        Batch(targets, sy),
+        precise_distance,
+        alignment=dtw_batch,
+        max_rows=chunk_rows,
+        max_elements=2**26,
     )
     expected = 1 + (x[:, 0, 0].double()[:, None] - targets[:, 0, 0].double()[None, :]).abs() * 1e-9
     assert result.dtype == torch.float64
@@ -121,7 +126,9 @@ def test_chunking_preserves_custom_alignment_precision(chunk_rows: int, device: 
         return 1 + dtw_batch(cost, sx, sy, symmetric=symmetric).double() * 1e-9
 
     batch = Batch(features, sizes)
-    result = grouped_distances(batch, batch, euclidean_distance, alignment=precise_alignment, max_rows=chunk_rows)
+    result = grouped_distances(
+        batch, batch, euclidean_distance, alignment=precise_alignment, max_rows=chunk_rows, max_elements=2**26
+    )
     expected = (
         1 + (torch.arange(4, device=device)[:, None] - torch.arange(4, device=device)[None, :]).abs().double() * 1e-9
     )
@@ -157,7 +164,7 @@ def test_custom_float32_distance_retains_its_dtype_with_float64_features(device:
         return euclidean_distance(a.float(), b.float())
 
     batch = Batch(features, sizes)
-    result = grouped_distances(batch, batch, single_precision, alignment=dtw_batch, max_rows=1)
+    result = grouped_distances(batch, batch, single_precision, alignment=dtw_batch, max_rows=1, max_elements=2**26)
     assert result.dtype == torch.float32
     assert_close(result, torch.tensor([[0, 1, 2], [1, 0, 1], [2, 1, 0]], dtype=torch.float32, device=device))
 

@@ -92,6 +92,51 @@ def launch_cost(device: torch.device) -> int:
     return Strategy.launch_cost.get(device.type, Strategy.launch_cost["cuda"])
 
 
+def weigh_clusters(
+    cluster: np.ndarray, groups: pl.DataFrame, pair_cost: float, launch: int
+) -> tuple[np.ndarray, float, int]:
+    """Choose which clusters of groups should share a matrix, for the lowest total cost.
+
+    :param cluster: The number of the cluster of each group.
+    :param groups: The groups, with their ``targets``.
+    :param pair_cost: The cost of comparing one pair of sequences.
+    :param launch: The cost of one launch, in the same unit.
+    :returns: Whether each cluster shares a matrix, the total cost, and the number of computations to launch.
+    """
+    size, needed = np.bincount(cluster), np.bincount(cluster, weights=groups["pairs"].to_numpy())
+    compared = count_unique(cluster, groups["index_x"]) * count_unique(cluster, groups["targets"])
+    together = compared * pair_cost + Strategy.launches_per_cluster * launch
+    apart = needed * pair_cost + size * launch
+    is_bounded = compared <= np.minimum(Strategy.max_waste * needed, 2 * Limits.max_shared_pairs)
+    keep = (size > 1) & (together < apart) & is_bounded
+    return keep, np.where(keep, together, apart).sum(), np.where(keep, 1, size).sum()
+
+
+def choose_clusters(
+    groups: pl.DataFrame, conditions: list[list[str]], pair_cost: float, launch: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find the cheapest clusters of groups: those that agree on every condition, or on all of them but one.
+
+    :param groups: The groups, with their ``targets``.
+    :param conditions: The columns of each condition, from :py:func:`condition_columns`.
+    :param pair_cost: The cost of comparing one pair of sequences.
+    :param launch: The cost of one launch, in the same unit.
+    :returns: The number of the cluster of each group, and whether the group shares the matrix of its cluster.
+    """
+    cluster, is_shared = np.arange(len(groups)), np.zeros(len(groups), dtype=bool)
+    if not conditions:
+        return cluster, is_shared
+    lowest = groups["pairs"].to_numpy().astype(np.int64).sum() * pair_cost + len(groups) * launch
+    for subset in [conditions, *(conditions[:i] + conditions[i + 1 :] for i in range(len(conditions)))]:
+        candidate = number_clusters(groups, [column for columns in subset for column in columns])
+        keep, cost, launches = weigh_clusters(candidate, groups, pair_cost, launch)
+        if cost < lowest:
+            cluster, is_shared, lowest = candidate, keep[candidate], cost
+        if launches * launch < lowest / 10:  # There is little left to gain from fewer launches.
+            break
+    return cluster, is_shared
+
+
 def share_groups(task: Task, groups: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Find which groups should read their distances from a common matrix.
 
@@ -109,39 +154,18 @@ def share_groups(task: Task, groups: pl.DataFrame) -> tuple[pl.DataFrame, pl.Dat
         then every cell's B, the length of their ``longest`` sequence, and the number of their ``cluster``.
     """
     accessor = task.dataset.accessor
-    launch = launch_cost(accessor.device)
     flat_b = pl.col("index_b").list.eval(pl.element().explode(empty_as_null=False))
     groups = groups.with_columns(targets=pl.concat_list("index_a", flat_b))
     if groups.is_empty():
         empty = groups.with_columns(longest=pl.lit(0), cluster=pl.lit(0))
         return empty, empty
-    pairs = groups["pairs"].to_numpy().astype(np.int64)
+    launch = launch_cost(accessor.device)
     longest, mean_length = group_lengths(accessor, groups)
-
-    cluster, is_shared = np.arange(len(groups)), np.zeros(len(groups), dtype=bool)
-    lowest = pairs.sum() * mean_length**2 + len(groups) * launch
-    conditions = condition_columns(task)
-    subsets = [conditions, *(conditions[:i] + conditions[i + 1 :] for i in range(len(conditions)))]
-    for subset in subsets if conditions else []:
-        candidate = number_clusters(groups, [column for columns in subset for column in columns])
-        size, needed = np.bincount(candidate), np.bincount(candidate, weights=pairs)
-        product = count_unique(candidate, groups["index_x"]) * count_unique(candidate, groups["targets"])
-        shared = product * mean_length**2 + Strategy.launches_per_cluster * launch
-        apart = needed * mean_length**2 + size * launch
-        keep = (
-            (size > 1)
-            & (shared < apart)
-            & (product <= np.minimum(Strategy.max_waste * needed, 2 * Limits.max_shared_pairs))
-        )
-        cost = np.where(keep, shared, apart).sum()
-        if cost < lowest:
-            cluster, is_shared, lowest = candidate, keep[candidate], cost
-        if np.where(keep, 1, size).sum() * launch < lowest / 10:  # There is little left to gain from fewer launches.
-            break
+    cluster, is_shared = choose_clusters(groups, condition_columns(task), mean_length**2, launch)
 
     rows = (groups["index_x"].list.len() + groups["targets"].list.len()).to_numpy()
     is_large = (rows > Limits.gather_chunk_rows) | (rows * longest > Limits.max_gathered_frames)
-    is_large |= pairs * longest**2 > Strategy.launches_in_large_group * launch
+    is_large |= groups["pairs"].to_numpy().astype(np.int64) * longest**2 > Strategy.launches_in_large_group * launch
     alone = cluster.max() + 1 + np.arange(len(groups))
     groups = groups.with_columns(longest=pl.Series(longest), cluster=pl.Series(np.where(is_shared, cluster, alone)))
     in_cluster = pl.Series(is_shared | is_large)
@@ -167,19 +191,14 @@ def fits_in_gather(rows: int, length: int) -> bool:
     return rows <= Limits.gather_chunk_rows and rows * length <= Limits.max_gathered_frames
 
 
-def chunk_shape(
-    nx: int, total: int, frames_per_pair: int, *, max_rows: int, max_elements: int | None
-) -> tuple[int, int]:
+def chunk_shape(nx: int, total: int, frames_per_pair: int, *, max_rows: int, max_elements: int) -> tuple[int, int]:
     """Choose how many X rows and target rows are compared at once.
 
     At most ``max_rows`` targets, and at most ``max_elements`` elements in the ``(x rows, target rows, frames,
     frames)`` lattice. The X side is only split when a single target row per call would still exceed the budget.
     """
-    targets = min(total, max_rows)
-    if max_elements is None:
-        return nx, targets
     pairs = max(1, max_elements // frames_per_pair)
-    targets = max(1, min(targets, pairs // nx))
+    targets = max(1, min(total, max_rows, pairs // nx))
     return min(nx, max(1, pairs // targets)), targets
 
 

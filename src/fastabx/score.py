@@ -85,11 +85,11 @@ def score_task(
     With ``constraints``, the per-triplet mask is carried through the same grouped engine; cells left with no valid
     triplet get a ``None`` score and size.
     """
-    reducer = GroupReducer(len(task), constrained=constraints is not None)
+    reducer = GroupReducer(len(task), is_symmetric=task.is_symmetric, constrained=constraints is not None)
     parts = score_groups(task, distance, alignment=alignment, constraints=constraints)
     with tqdm(total=len(task), desc="Scoring each cell", disable=hide_progress(progress=progress)) as pbar:
         for part in parts:
-            reducer.add(part, is_symmetric=task.is_symmetric)
+            reducer.add(part)
             pbar.update(len(part.positions))
     return reducer.finalize()
 

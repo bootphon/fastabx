@@ -158,7 +158,7 @@ def grouped_distances(
     *,
     alignment: Alignment,
     max_rows: int,
-    max_elements: int | None = None,
+    max_elements: int,
 ) -> Tensor:
     """Distance matrix between every ``x`` and every target, in as few launches as possible.
 
@@ -174,7 +174,7 @@ def grouped_distances(
         Bypassed when every sample is pooled (time dimension of 1).
     :param max_rows: Maximum number of target rows compared in one go, from ``Limits.max_score_chunk_rows``.
     :param max_elements: Maximum number of elements of the frame-level lattice built in one go, from
-        ``Limits.max_lattice_elements``. ``None`` for no limit.
+        ``Limits.max_lattice_elements``.
     :returns: A ``(x.size(0), targets.size(0))`` tensor of distances.
     """
     nx, total = x.data.size(0), targets.data.size(0)
@@ -244,7 +244,13 @@ def distances_between(
             if out is None:
                 out = result.new_empty(len(x), len(targets))
             out[x_rows[start:stop, None], columns[t_start:t_stop]] = result
-    return out  # ty: ignore[invalid-return-type]
+    return out  # ty: ignore[invalid-explicit-return]
+
+
+def locate(lists: pl.Series, items: Tensor) -> tuple[Tensor, ...]:
+    """Find the positions of the integers of each list among some sorted items."""
+    values, lengths = flatten(lists, items.device)
+    return torch.searchsorted(items, values).split(lengths.tolist())
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,15 +270,10 @@ class MatrixLookup:
         """Distance of each of the given pairs."""
         return self.matrix[torch.searchsorted(self.x, pairs.x), torch.searchsorted(self.targets, pairs.target)]
 
-    def rows(self, lists: pl.Series) -> tuple[Tensor, ...]:
-        """Rows of the X of each group."""
-        values, lengths = flatten(lists, self.x.device)
-        return torch.searchsorted(self.x, values).split(lengths.tolist())
-
-    def columns(self, lists: pl.Series) -> tuple[Tensor, ...]:
-        """Columns of the targets of each group."""
-        values, lengths = flatten(lists, self.x.device)
-        return torch.searchsorted(self.targets, values).split(lengths.tolist())
+    def groups(self, index_x: pl.Series, targets: pl.Series) -> Generator[Tensor, None, None]:
+        """Distances of each group, from the lists of their X and of their targets."""
+        for rows, columns in zip(locate(index_x, self.x), locate(targets, self.targets), strict=True):
+            yield self.matrix[rows].index_select(1, columns)
 
 
 def paired_distances(
@@ -396,13 +397,9 @@ def matrix_distances(
         if cluster["pairs"].sum() <= max_pairs * len(cluster):
             yield from count_small_groups(task, cluster, lookup.pairs)
             continue
-        for group, rows, columns in zip(
-            cluster.select(GROUP_COLUMNS).iter_rows(named=True),
-            lookup.rows(cluster["index_x"]),
-            lookup.columns(cluster["targets"]),
-            strict=True,
-        ):
-            yield describe_group(matrix[rows].index_select(1, columns), group, constraints)
+        described = cluster.select(GROUP_COLUMNS).iter_rows(named=True)
+        for group, distances in zip(described, lookup.groups(cluster["index_x"], cluster["targets"]), strict=True):
+            yield describe_group(distances, group, constraints)
 
 
 def gathered_distances(
@@ -421,17 +418,15 @@ def gathered_distances(
     accessor, distance = reader(task.dataset.accessor, distance)
     max_rows, max_elements = Limits.max_score_chunk_rows, Limits.max_lattice_elements
 
-    def compare(chunk: list[dict]) -> Generator[GroupDistances, None, None]:
-        # In a symmetric group, X is the A block itself.
-        items = [group["targets"] if task.is_symmetric else group["index_x"] + group["targets"] for group in chunk]
-        batch = accessor.batched(list(chain.from_iterable(items)))
+    def compare(chunk: list[tuple[dict, list[int]]]) -> Generator[GroupDistances, None, None]:
+        batch = accessor.batched(list(chain.from_iterable(items for _, items in chunk)))
         stop = 0
-        for group, indices in zip(chunk, items, strict=True):
-            start, stop = stop, stop + len(indices)
+        for group, items in chunk:
+            start, stop = stop, stop + len(items)
             data, sizes = batch.data[start:stop], batch.sizes[start:stop]
             if group["longest"] < data.size(1):
                 data = data[:, : group["longest"]].contiguous()
-            nx, first = len(group["index_x"]), 0 if task.is_symmetric else len(group["index_x"])
+            nx, first = len(group["index_x"]), len(items) - len(group["targets"])
             distances = grouped_distances(
                 Batch(data[:nx], sizes[:nx]),
                 Batch(data[first:], sizes[first:]),
@@ -444,13 +439,14 @@ def gathered_distances(
 
     chunk, rows = [], 0
     for group in groups.sort("longest", maintain_order=True).select(*GROUP_COLUMNS, "longest").iter_rows(named=True):
-        size = len(group["targets"]) + (0 if task.is_symmetric else len(group["index_x"]))
+        # In a symmetric group, X is the A block itself.
+        items = group["targets"] if task.is_symmetric else group["index_x"] + group["targets"]
         # The groups are sorted by length, so the chunk would be padded to the length of this one.
-        if chunk and not fits_in_gather(rows + size, group["longest"]):
+        if chunk and not fits_in_gather(rows + len(items), group["longest"]):
             yield from compare(chunk)
             chunk, rows = [], 0
-        chunk.append(group)
-        rows += size
+        chunk.append((group, items))
+        rows += len(items)
     if chunk:
         yield from compare(chunk)
 
