@@ -1,6 +1,7 @@
 """Score the ABX task for each cell and collapse the scores into a final score."""
 
 from collections.abc import Sequence
+from itertools import chain
 from pathlib import Path
 
 import polars as pl
@@ -11,7 +12,16 @@ from fastabx.alignment import Alignment, AlignmentName, alignment_function
 from fastabx.cell import INDEX_COLUMNS
 from fastabx.constraints import Constraints
 from fastabx.distance import Distance, DistanceName, distance_function
-from fastabx.group import GroupReducer, group_cells, score_small_groups, split_groups
+from fastabx.group import (
+    GroupReducer,
+    cluster_distances,
+    group_cells,
+    score_listed_clusters,
+    score_small_groups,
+    share_groups,
+    split_clusters,
+    split_groups,
+)
 from fastabx.task import Task
 from fastabx.utils import display_name, hide_progress, prefetch
 from fastabx.verify import format_score_levels, verify_score_levels
@@ -97,12 +107,20 @@ def score_task(
     triplet get a ``None`` score and size.
     """
     reducer = GroupReducer(len(task), constrained=constraints is not None)
-    small, large = split_groups(task, distance, constraints=constraints)
+    small, others = split_groups(task, distance, constraints=constraints)
+    clusters, single = share_groups(task, others)
+    listed, sliced = split_clusters(task, clusters, constraints=constraints)
     with tqdm(total=len(task), desc="Scoring each cell", disable=hide_progress(progress=progress)) as pbar:
-        for positions, doubled, triplets in score_small_groups(task, small, distance, alignment=alignment):
+        for positions, doubled, triplets in chain(
+            score_small_groups(task, small, distance, alignment=alignment),
+            score_listed_clusters(task, listed, distance, alignment=alignment),
+        ):
             reducer.add_cells(positions, doubled, triplets)
             pbar.update(len(positions))
-        for group in prefetch(group_cells(task, constraints=constraints, groups=large)):
+        for part in cluster_distances(task, sliced, distance, alignment=alignment, constraints=constraints):
+            reducer.add_distances(part, is_symmetric=task.is_symmetric)
+            pbar.update(len(part.positions))
+        for group in prefetch(group_cells(task, constraints=constraints, groups=single)):
             reducer.add(group, distance, alignment=alignment, is_symmetric=task.is_symmetric)
             pbar.update(len(group.positions))
     return reducer.finalize()

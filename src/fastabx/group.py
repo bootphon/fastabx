@@ -1,12 +1,17 @@
 """Grouped scoring engine: gather cells sharing the same (X, A) and reduce their distances to per-cell scores.
 
-On GPU, small groups are scored many at a time, from a flat list of their (x, target) pairs
-(:py:func:`score_small_groups`). The others, and all of them on CPU, with constraints or with a custom distance, are
-scored one by one (:py:func:`group_cells` and :py:class:`GroupReducer`).
+The distances of a group are obtained in one of three ways, whichever launches and computes the least:
+
+- On GPU, small groups are scored many at a time, from a flat list of their (x, target) pairs, with a built-in distance
+  and without constraints (:py:func:`score_small_groups`).
+- Groups that compare many of the same sequences read their distances from a common matrix, computed by blocks of
+  similar lengths. A large group is computed by blocks too (:py:func:`share_groups`, :py:func:`score_listed_clusters`
+  and :py:func:`cluster_distances`).
+- The others are gathered together, and compared one by one (:py:func:`group_cells`).
 """
 
 import math
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -36,9 +41,38 @@ CONSTRAINED_COUNT_CHUNK = 2**24
 MAX_PAIRS_IN_SMALL_GROUP = {"cuda": 1024}
 
 # Number of frames, padding included, read from the accessor at once. Without this limit, reading long sequences takes
-# much more memory than the frame lattice. With 768 dimensions in float32, this is 100 MB. Reading the targets of a
-# large group in several blocks is also faster: each block is only padded to the length of its own longest sequence.
+# much more memory than the frame lattice. With 768 dimensions in float32, this is 100 MB.
 MAX_GATHERED_FRAMES = 2**15
+
+# Cost of launching one comparison of two batches of sequences on each type of device, as the number of frame distances
+# computed in the same time. It only decides how the comparisons are laid out, never their result, and being wrong by a
+# factor of a few barely changes the runtime.
+LAUNCH_COST = {"cuda": 2**18, "cpu": 2**14}
+
+# A matrix shared by several groups is read, compared and looked up in more steps than a group: count as many launches.
+LAUNCHES_PER_CLUSTER = 4
+
+# A shared matrix has at most this many times the pairs its groups need. The frames of a custom distance may cost far
+# more than expected to compare: this bounds the time lost when they do.
+MAX_WASTE = 6
+
+# Groups that take longer than this many launches to compute are read by blocks of similar lengths.
+LAUNCHES_IN_LARGE_GROUP = 16
+
+# Maximum number of (x, target) pairs of the groups that share one matrix of distances: 128 MB in float32.
+MAX_SHARED_PAIRS = 2**25
+
+# How much longer the longest sequence of a block may be than its shortest one. The best of these is used.
+LENGTH_RATIOS = (1.25, 1.5, 2.0, math.inf)
+
+# Groups that share a matrix are counted many at a time when they have at most this many pairs on average.
+MAX_PAIRS_IN_LISTED_GROUP = {"cuda": 2**15}
+
+# Number of frames of the X of a matrix, up to which they are read once and kept while going through the targets.
+MAX_KEPT_FRAMES = 4 * MAX_GATHERED_FRAMES
+
+# Columns of a table of groups that describe its cells.
+GROUP_COLUMNS = ("index_x", "index_a", "__pos", "index_b")
 
 # Number of pairs of small groups that are listed at once. Each one costs a few dozen bytes of indices.
 PAIRS_CHUNK = 2**20
@@ -72,44 +106,12 @@ def mask_block(mask: Tensor | GroupMask, start: int, end: int, device: torch.dev
 
 
 @dataclass(frozen=True, slots=True)
-class LazyTargets:
-    """The targets of a group too large to gather at once, read from the accessor chunk by chunk when compared.
-
-    :param accessor: The dataset's :py:class:`.Accessor`.
-    :param indices: The targets' datapoint indices (the A samples first, then every cell's B samples).
-    :param smax: The max sequence length among the targets, bounding the padded length of any chunk.
-    """
-
-    accessor: Accessor
-    indices: list[int]
-    smax: int
-
-
-def target_rows(targets: Batch | LazyTargets, start: int, end: int) -> Batch:
-    """Rows ``[start, end[`` of the targets, gathering them if they are lazy."""
-    if isinstance(targets, LazyTargets):
-        return targets.accessor.batched(targets.indices[start:end])
-    return Batch(targets.data[start:end], targets.sizes[start:end])
-
-
-def num_targets(targets: Batch | LazyTargets) -> int:
-    """Count the targets, gathered or not."""
-    return len(targets.indices) if isinstance(targets, LazyTargets) else targets.data.size(0)
-
-
-def max_target_length(targets: Batch | LazyTargets) -> int:
-    """Return the padded length of the targets, or an upper bound on it for lazy ones."""
-    return targets.smax if isinstance(targets, LazyTargets) else targets.data.size(1)
-
-
-@dataclass(frozen=True, slots=True)
 class CellGroup:
     """A group of cells that share the same X and A sample sets.
 
     :param x: The shared X samples, gathered and padded to a common length.
-    :param targets: The A samples (the first ``rows[0]`` rows) and then every cell's B samples. Usually gathered
-        and padded together in a single ``accessor.batched`` call instead of one call per A/B; a group too large
-        for one gather (see :py:func:`fits_in_gather`) keeps them as :py:class:`LazyTargets` instead.
+    :param targets: The A samples (the first ``rows[0]`` rows) and then every cell's B samples, gathered and padded
+        together in a single ``accessor.batched`` call instead of one call per A/B.
     :param rows: The per-target row counts (``rows[0]`` = na, ``rows[1:]`` = nb per cell).
     :param positions: The position of each cell in the task's ``cells`` DataFrame, so the A block, the per-cell B
         blocks, and the scores can be sliced/written back in the original order without rebuilding anything.
@@ -119,7 +121,7 @@ class CellGroup:
     """
 
     x: Batch
-    targets: Batch | LazyTargets
+    targets: Batch
     rows: list[int]
     positions: list[int]
     mask: GroupMask | None = None
@@ -145,12 +147,10 @@ class GroupSpec:
     positions: list[int]
 
 
-def group_mask(spec: GroupSpec, constraints: ConstraintMask | None) -> GroupMask | None:
-    """Bind the constraints to the X, A and B datapoints of a group."""
+def group_mask(x: list[int], targets: list[int], na: int, constraints: ConstraintMask | None) -> GroupMask | None:
+    """Bind the constraints to the X, A and B datapoints of a group, whose first ``na`` targets are the A."""
     if constraints is None:
         return None
-    x, targets = split_x(spec)
-    na = spec.rows[0]
     x_index, a_index, b_index = (
         torch.tensor(indices, dtype=torch.int64, device=constraints.device)
         for indices in (x, targets[:na], targets[na:])
@@ -196,40 +196,43 @@ def gather_chunk(
             x, targets = Batch(data[:na], sizes[:na]), Batch(data, sizes)
         else:
             x, targets = Batch(data[: spec.nx], sizes[: spec.nx]), Batch(data[spec.nx :], sizes[spec.nx :])
-        mask = group_mask(spec, constraints)
+        mask = group_mask(*split_x(spec), spec.rows[0], constraints)
         yield CellGroup(x=x, targets=targets, rows=spec.rows, positions=spec.positions, mask=mask)
 
 
-def gather_oversized(accessor: Accessor, spec: GroupSpec, constraints: ConstraintMask | None) -> CellGroup:
-    """Gather only the X of a group too large for one gather; its targets are read chunk by chunk when compared."""
-    x_indices, target_indices = split_x(spec)
-    targets = LazyTargets(accessor, target_indices, spec.smax)
-    return CellGroup(
-        x=accessor.batched(x_indices),
-        targets=targets,
-        rows=spec.rows,
-        positions=spec.positions,
-        mask=group_mask(spec, constraints),
-    )
+def condition_name(column: str) -> str:
+    """Name of a condition in a table of groups, distinct from the other columns whatever the user calls it."""
+    return f"__condition_{column}"
 
 
-def find_groups(cells: pl.DataFrame) -> pl.DataFrame:
+def find_groups(cells: pl.DataFrame, conditions: Sequence[str] = ()) -> pl.DataFrame:
     """Group the cells that share the same X and A sample sets.
 
     Each row is a group: its ``index_x`` and ``index_a``, the ``__pos`` positions of its cells in ``cells`` with
-    their ``index_b``, and its number of ``(x, target)`` pairs, the targets being the A and every cell's B.
+    their ``index_b``, and its number of ``(x, target)`` pairs, the targets being the A and every cell's B. The
+    ``conditions`` are columns of ``cells`` to keep, read from the first cell of each group and named by
+    :py:func:`condition_name`.
     """
+    names = [condition_name(column) for column in conditions]
     return (
         cells.lazy()
-        .select("index_x", "index_a", "index_b")
+        .select("index_x", "index_a", "index_b", *(pl.col(c).alias(condition_name(c)) for c in conditions))
         .with_row_index("__pos")
         .with_columns(__nb=pl.col("index_b").list.len().cast(pl.Int64))
         .group_by(["index_x", "index_a"], maintain_order=True)
-        .agg("__pos", "index_b", pl.col("__nb").sum())
+        .agg("__pos", "index_b", pl.col("__nb").sum(), pl.col(names).first())
         .with_columns(pairs=pl.col("index_x").list.len() * (pl.col("index_a").list.len() + pl.col("__nb")))
-        .select("index_x", "index_a", "__pos", "index_b", "pairs")
+        .select("index_x", "index_a", "__pos", "index_b", "pairs", *names)
         .collect()
     )
+
+
+def constraint_mask(task: Task, constraints: Constraints | None) -> ConstraintMask | None:
+    """Evaluate the constraints on the labels of the task, if there are any."""
+    if constraints is None:
+        return None
+    device = task.dataset.accessor.device
+    return ConstraintMask(task.dataset.labels, constraints, is_symmetric=task.is_symmetric, device=device)
 
 
 def group_cells(
@@ -240,7 +243,7 @@ def group_cells(
     Each group's targets (A first, then every cell's B, with X prepended when X != A) are concatenated into a single
     index list. Groups are length-sorted and gathered in chunks of up to :py:func:`.gather_chunk_rows` rows and
     ``MAX_GATHERED_FRAMES`` frames, one ``batched`` call per chunk, then sliced back into individual groups. A single
-    group larger than that only gathers its X up front, and its targets chunk by chunk as they are compared.
+    group larger than that is gathered on its own: :py:func:`share_groups` sets those apart.
 
     With ``constraints``, each group carries a :py:class:`GroupMask`, evaluated one block of B columns at a time
     when its triplets are counted, so no per-triplet mask is ever stored.
@@ -250,14 +253,12 @@ def group_cells(
     :param groups: The groups to yield, among those of :py:func:`find_groups`. All of them by default.
     """
     accessor = task.dataset.accessor
-    mask = None
-    if constraints is not None:
-        mask = ConstraintMask(task.dataset.labels, constraints, is_symmetric=task.is_symmetric, device=accessor.device)
+    mask = constraint_mask(task, constraints)
     if groups is None:
         groups = find_groups(task.cells)
 
     specs = []
-    for index_x, index_a, positions, b_lists in groups.drop("pairs").iter_rows():
+    for index_x, index_a, positions, b_lists in groups.select(GROUP_COLUMNS).iter_rows():
         nx, na = len(index_x), len(index_a)
         indices = list(index_a) if task.is_symmetric else [*index_x, *index_a]
         rows = [na]
@@ -270,9 +271,6 @@ def group_cells(
 
     chunk, chunk_rows = [], 0
     for spec in specs:
-        if not fits_in_gather(len(spec.indices), spec.smax):
-            yield gather_oversized(accessor, spec, mask)
-            continue
         # The groups are sorted by length, so the chunk would be padded to the length of this one.
         if chunk and not fits_in_gather(chunk_rows + len(spec.indices), spec.smax):
             yield from gather_chunk(accessor, chunk, mask)
@@ -301,68 +299,138 @@ def chunk_shape(
 
 def grouped_distances(
     x: Batch,
-    targets: Batch | LazyTargets,
+    targets: Batch,
     distance: Distance,
     *,
     alignment: Alignment,
     max_rows: int,
     max_elements: int | None = None,
 ) -> Tensor:
-    """Distance matrix between the shared ``x`` and every target of a group, in as few launches as possible.
+    """Distance matrix between every ``x`` and every target, in as few launches as possible.
 
     The comparisons are split into blocks of at most ``max_rows`` targets and at most ``max_elements`` lattice
-    elements, to bound the peak memory cost. Lazy targets are gathered one block at a time, of at most
-    ``MAX_GATHERED_FRAMES`` frames.
+    elements, to bound the peak memory cost.
     The output preserves the distance/alignment result dtype, which may differ from the feature dtype.
 
-    :param x: The group's X samples, padded to a common length.
-    :param targets: The group's targets (the A samples first, then every cell's B samples), either gathered and
-        padded to a common length or :py:class:`LazyTargets`.
+    :param x: The X samples, padded to a common length.
+    :param targets: The targets (for a group, the A samples first, then every cell's B samples), padded to a common
+        length.
     :param distance: The distance function to use.
     :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
         Bypassed when every sample is pooled (time dimension of 1).
     :param max_rows: Maximum number of target rows compared in one go, from :py:func:`.max_score_chunk_rows`.
     :param max_elements: Maximum number of elements of the frame-level lattice built in one go, from
         :py:func:`.max_lattice_elements`. ``None`` for no limit.
-    :returns: A ``(x.size(0), number of targets)`` tensor of distances in the target order.
+    :returns: A ``(x.size(0), targets.size(0))`` tensor of distances.
     """
-    nx, total = x.data.size(0), num_targets(targets)
-    if isinstance(targets, LazyTargets):
-        max_rows = min(max_rows, max(1, MAX_GATHERED_FRAMES // targets.smax))
-    frames_per_pair = x.data.size(1) * max_target_length(targets)
+    nx, total = x.data.size(0), targets.data.size(0)
+    frames_per_pair = x.data.size(1) * targets.data.size(1)
     x_rows, t_rows = chunk_shape(nx, total, frames_per_pair, max_rows=max_rows, max_elements=max_elements)
-    if x_rows == nx and t_rows == total and not isinstance(targets, LazyTargets):
+
+    def compare(x_block: slice, t_block: slice) -> Tensor:
         return distance_matrix(
-            x.data, x.sizes, targets.data, targets.sizes, distance, alignment=alignment, symmetric=False
+            x.data[x_block],
+            x.sizes[x_block],
+            targets.data[t_block],
+            targets.sizes[t_block],
+            distance,
+            alignment=alignment,
+            symmetric=False,
         )
 
-    def blocks() -> Generator[tuple[slice, slice, Tensor], None, None]:
-        for t_start in range(0, total, t_rows):
-            t_block = slice(t_start, min(t_start + t_rows, total))
-            block = target_rows(targets, t_block.start, t_block.stop)
-            for x_start in range(0, nx, x_rows):
-                x_block = slice(x_start, min(x_start + x_rows, nx))
-                yield (
-                    x_block,
-                    t_block,
-                    distance_matrix(
-                        x.data[x_block],
-                        x.sizes[x_block],
-                        block.data,
-                        block.sizes,
-                        distance,
-                        alignment=alignment,
-                        symmetric=False,
-                    ),
-                )
-
-    results = blocks()
-    x_block, t_block, first = next(results)
+    first = compare(slice(0, x_rows), slice(0, t_rows))
+    if x_rows == nx and t_rows == total:
+        return first
     out = first.new_empty(nx, total)
-    out[x_block, t_block] = first
-    for x_block, t_block, result in results:
-        out[x_block, t_block] = result
+    out[:x_rows, :t_rows] = first
+    for t_start in range(0, total, t_rows):
+        for x_start in range(0, nx, x_rows):
+            if t_start or x_start:
+                x_block, t_block = slice(x_start, x_start + x_rows), slice(t_start, t_start + t_rows)
+                out[x_block, t_block] = compare(x_block, t_block)
     return out
+
+
+def length_blocks(lengths: np.ndarray, ratio: float) -> list[tuple[int, int]]:
+    """Split increasing lengths into ``[start, stop[`` blocks whose longest is at most ``ratio`` times the shortest.
+
+    Each block fits in a gather, see :py:func:`fits_in_gather`, unless it is a single sequence.
+    """
+    max_rows, start, blocks = gather_chunk_rows(), 0, []
+    while start < len(lengths):
+        stop = int(lengths.searchsorted(lengths[start] * ratio, side="right"))
+        rows = min(max_rows, MAX_GATHERED_FRAMES // int(lengths[stop - 1]))
+        stop = min(stop, start + max(1, rows))
+        blocks.append((start, stop))
+        start = stop
+    return blocks
+
+
+def launch_cost(device: torch.device) -> int:
+    """Return the ``LAUNCH_COST`` of a device."""
+    return LAUNCH_COST.get(device.type, LAUNCH_COST["cuda"])
+
+
+def matrix_blocks(
+    x_lengths: np.ndarray, target_lengths: np.ndarray, launch: int
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Choose the blocks of X and of targets to compare, given their increasing lengths.
+
+    Blocks of similar lengths need little padding, but there are more of them to launch: take the cheapest compromise.
+    """
+    padded = len(x_lengths) * int(x_lengths[-1]) * len(target_lengths) * int(target_lengths[-1])
+    ratios = LENGTH_RATIOS if padded > launch else (math.inf,)
+
+    def cost(blocks: tuple[list[tuple[int, int]], list[tuple[int, int]]]) -> int:
+        frames = [
+            sum((stop - start) * int(lengths[stop - 1]) for start, stop in side)
+            for side, lengths in zip(blocks, (x_lengths, target_lengths), strict=True)
+        ]
+        return math.prod(frames) + len(blocks[0]) * len(blocks[1]) * launch
+
+    return min(((length_blocks(x_lengths, r), length_blocks(target_lengths, r)) for r in ratios), key=cost)
+
+
+def distances_between(
+    accessor: Accessor, x: np.ndarray, targets: np.ndarray, distance: Distance, *, alignment: Alignment
+) -> Tensor:
+    """Distance matrix between two sets of datapoints, read and compared by blocks of similar lengths.
+
+    :param accessor: The dataset's :py:class:`.Accessor`.
+    :param x: The datapoint indices of X.
+    :param targets: The datapoint indices of the targets.
+    :param distance: The distance function to use.
+    :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
+    :returns: A ``(len(x), len(targets))`` tensor of distances, in the order of ``x`` and ``targets``.
+    """
+    if not len(x) or not len(targets):
+        msg = "There is nothing to compare"
+        raise ValueError(msg)
+    x_lengths, target_lengths = accessor.lengths(x.tolist()), accessor.lengths(targets.tolist())
+    x_order, target_order = x_lengths.argsort(kind="stable"), target_lengths.argsort(kind="stable")
+    x_blocks, target_blocks = matrix_blocks(
+        x_lengths[x_order], target_lengths[target_order], launch_cost(accessor.device)
+    )
+    max_rows, max_elements = max_score_chunk_rows(), max_lattice_elements()
+
+    def read_x() -> Generator[Batch, None, None]:
+        for start, stop in x_blocks:
+            yield accessor.batched(x[x_order[start:stop]])
+
+    # The X are compared to every block of targets: keep them, unless they take too much memory.
+    kept = list(read_x()) if x_lengths.sum() <= MAX_KEPT_FRAMES else None
+    out: Tensor | None = None
+    x_rows, columns = (torch.from_numpy(order).to(accessor.device) for order in (x_order, target_order))
+    for t_start, t_stop in target_blocks:
+        batch = accessor.batched(targets[target_order[t_start:t_stop]])
+        for (start, stop), batch_x in zip(x_blocks, kept or read_x(), strict=True):
+            result = grouped_distances(
+                batch_x, batch, distance, alignment=alignment, max_rows=max_rows, max_elements=max_elements
+            )
+            if out is None:
+                out = result.new_empty(len(x), len(targets))
+            out[x_rows[start:stop, None], columns[t_start:t_stop]] = result
+    return out  # ty: ignore[invalid-return-type]
 
 
 def grouped_contributions(dxa: Tensor, dxb_all: Tensor, mask: Tensor | GroupMask | None = None) -> Tensor:
@@ -438,7 +506,8 @@ def offsets(counts: Tensor) -> Tensor:
 class Pairs:
     """Every ``(x, target)`` pair of a chunk of small groups. A "row" is one X of one group.
 
-    :param x: The datapoint index of X, for each pair.
+    :param group: The group of each pair.
+    :param x: The datapoint index of X.
     :param target: The datapoint index of the target.
     :param x_length: The number of frames of X.
     :param target_length: The number of frames of the target.
@@ -447,6 +516,7 @@ class Pairs:
     :param self_pair: Whether X is compared to itself, in a symmetric group.
     """
 
+    group: Tensor
     x: Tensor
     target: Tensor
     x_length: Tensor
@@ -499,6 +569,7 @@ def list_pairs(groups: pl.DataFrame, accessor: Accessor, *, is_symmetric: bool) 
         torch.tensor(accessor.lengths(indices.tolist()), dtype=torch.int64, device=device) for indices in (x, targets)
     )
     pairs = Pairs(
+        group=row_group[row],
         x=x[row],
         target=targets[at],
         x_length=x_lengths[row],
@@ -588,16 +659,121 @@ def paired_contributions(distances: Tensor, pairs: Pairs, num_cells: int) -> Ten
 def split_groups(
     task: Task, distance: Distance, *, constraints: Constraints | None = None
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Split the groups of a task between those scored many at a time, and those scored one by one.
+    """Split the groups of a task between those whose pairs are listed and compared many at a time, and the others.
 
-    Only small groups on GPU, without constraints and with a built-in distance, are scored many at a time: a custom
+    Only small groups on GPU, without constraints and with a built-in distance, are in the first set: a custom
     :py:class:`.Distance` compares two whole batches, not pairs.
     """
-    groups = find_groups(task.cells)
+    groups = find_groups(task.cells, [column for columns in condition_columns(task) for column in columns])
     if constraints is not None or paired_distance_function(distance) is None:
         return groups.clear(), groups
     small = groups["pairs"] <= MAX_PAIRS_IN_SMALL_GROUP.get(task.dataset.accessor.device.type, 0)
     return groups.filter(small), groups.filter(~small)
+
+
+def condition_columns(task: Task) -> list[list[str]]:
+    """Columns of the cells holding each of the BY and ACROSS conditions."""
+    columns = [[c] for c in task.by] + [[c, f"{c}_x"] for c in task.across]
+    return [names for names in columns if set(names) <= set(task.cells.columns)]
+
+
+def count_unique(cluster: np.ndarray, lists: pl.Series) -> np.ndarray:
+    """Count the distinct integers in the lists of each cluster."""
+    values = lists.explode(empty_as_null=False).to_numpy().astype(np.int64)
+    span = int(values.max()) + 1
+    codes = pl.Series(np.repeat(cluster, lists.list.len().to_numpy()) * span + values)
+    return np.bincount(codes.unique().to_numpy() // span)
+
+
+def number_clusters(groups: pl.DataFrame, columns: list[str]) -> np.ndarray:
+    """Number the clusters of groups that agree on some conditions, split into parts of ``MAX_SHARED_PAIRS`` pairs."""
+    key = pl.struct(map(condition_name, columns)).rank("dense") if columns else pl.lit(0)
+    part = (pl.col("pairs").cum_sum().over("__key") - 1) // MAX_SHARED_PAIRS
+    return (
+        groups.with_columns(__key=key)
+        .with_columns(__part=part)
+        .select(cluster=pl.struct("__key", "__part").rank("dense").cast(pl.Int64) - 1)["cluster"]
+        .to_numpy()
+    )
+
+
+def share_groups(task: Task, groups: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Find which groups should read their distances from a common matrix.
+
+    Groups that have some conditions in common compare many of the same sequences. A cluster of such groups launches a
+    single computation, but it compares all their X to all their targets, and some of those pairs may belong to no
+    group. The clusters are the groups that agree on every BY and ACROSS condition, or on all of them but one: use the
+    cheapest of these, and leave out the groups that are cheaper to score on their own.
+
+    A group that is too large to be gathered at once, or that is worth splitting into blocks of similar lengths, makes
+    a cluster by itself.
+
+    :param task: The task the groups come from.
+    :param groups: Some groups from :py:func:`split_groups`.
+    :returns: The groups that belong to a cluster, and the others. They have three more columns: ``targets``, their A
+        then every cell's B, the number of their ``cluster``, and how many pairs that cluster has to compute.
+    """
+    accessor = task.dataset.accessor
+    launch = launch_cost(accessor.device)
+    flat_b = pl.col("index_b").list.eval(pl.element().explode(empty_as_null=False))
+    groups = groups.with_columns(targets=pl.concat_list("index_a", flat_b))
+    if groups.is_empty():
+        empty = groups.with_columns(cluster=pl.lit(0), computed=pl.lit(0))
+        return empty, empty
+    pairs = groups["pairs"].to_numpy().astype(np.int64)
+    longest, mean_length = group_lengths(accessor, groups)
+
+    cluster, computed, is_shared = np.arange(len(groups)), pairs, np.zeros(len(groups), dtype=bool)
+    lowest = pairs.sum() * mean_length**2 + len(groups) * launch
+    conditions = condition_columns(task)
+    subsets = [conditions, *(conditions[:i] + conditions[i + 1 :] for i in range(len(conditions)))]
+    for subset in subsets if conditions else []:
+        candidate = number_clusters(groups, [column for columns in subset for column in columns])
+        size, needed = np.bincount(candidate), np.bincount(candidate, weights=pairs)
+        product = count_unique(candidate, groups["index_x"]) * count_unique(candidate, groups["targets"])
+        shared = product * mean_length**2 + LAUNCHES_PER_CLUSTER * launch
+        apart = needed * mean_length**2 + size * launch
+        keep = (size > 1) & (shared < apart) & (product <= np.minimum(MAX_WASTE * needed, 2 * MAX_SHARED_PAIRS))
+        cost = np.where(keep, shared, apart).sum()
+        if cost < lowest:
+            cluster, computed, is_shared, lowest = candidate, product[candidate], keep[candidate], cost
+        if np.where(keep, 1, size).sum() * launch < lowest / 10:  # There is little left to gain from fewer launches.
+            break
+
+    rows = (groups["index_x"].list.len() + groups["targets"].list.len()).to_numpy()
+    is_large = (rows > gather_chunk_rows()) | (rows * longest > MAX_GATHERED_FRAMES)
+    is_large |= pairs * longest**2 > LAUNCHES_IN_LARGE_GROUP * launch
+    alone = cluster.max() + 1 + np.arange(len(groups))
+    groups = groups.with_columns(
+        cluster=pl.Series(np.where(is_shared, cluster, alone)),
+        computed=pl.Series(np.where(is_shared, computed, pairs)),
+    )
+    in_cluster = pl.Series(is_shared | is_large)
+    return groups.filter(in_cluster), groups.filter(~in_cluster)
+
+
+def split_clusters(
+    task: Task, groups: pl.DataFrame, *, constraints: Constraints | None = None
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Split clusters between those of small groups, whose pairs are listed to be counted together, and the others."""
+    max_pairs = MAX_PAIRS_IN_LISTED_GROUP.get(task.dataset.accessor.device.type, 0) if constraints is None else 0
+    is_listed = (pl.len().over("cluster") > 1) & (pl.col("pairs").mean().over("cluster") <= max_pairs)
+    listed = groups.select(is_listed).to_series()
+    return groups.filter(listed), groups.filter(~listed)
+
+
+def group_lengths(accessor: Accessor, groups: pl.DataFrame) -> tuple[np.ndarray, float]:
+    """Length of the longest sequence of each group, and mean length of all their sequences."""
+    flat = {name: groups[name].explode(empty_as_null=False) for name in ("index_x", "targets")}
+    items = pl.concat(flat.values()).unique().sort().to_numpy()
+    lengths = np.zeros(int(items[-1]) + 1, dtype=np.int64)
+    lengths[items] = accessor.lengths(items.tolist())
+    longest = np.zeros(len(groups), dtype=np.int64)
+    for name, indices in flat.items():
+        sizes = groups[name].list.len().to_numpy().astype(np.int64)
+        in_order = lengths[indices.to_numpy()]
+        longest = np.maximum(longest, np.maximum.reduceat(in_order, np.cumsum(sizes) - sizes))
+    return longest, float(lengths[items].mean())
 
 
 def score_small_groups(
@@ -612,18 +788,119 @@ def score_small_groups(
     :returns: For each chunk, the positions of its cells, their doubled ABX counts and their number of triplets.
     """
     paired_distance = paired_distance_function(distance)
-    if paired_distance is None or groups.is_empty():  # Every group of a custom distance is scored on its own.
+    if paired_distance is None or groups.is_empty():
         return
     accessor = task.dataset.accessor
     chunk_ids = (groups["pairs"].cum_sum() - 1) // PAIRS_CHUNK
     for chunk in groups.with_columns(__chunk=chunk_ids).partition_by("__chunk", maintain_order=True):
         pairs, sizes = list_pairs(chunk, accessor, is_symmetric=task.is_symmetric)
         distances = paired_distances(accessor, pairs, paired_distance, alignment=alignment)
-        if torch.isnan(distances).any():
-            raise NaNDistanceError
-        distances = distances.masked_fill_(pairs.self_pair, float("inf"))
-        positions = chunk["__pos"].explode(empty_as_null=False).to_list()
-        yield positions, paired_contributions(distances, pairs, len(positions)), sizes
+        yield count_pairs(chunk, pairs, distances, sizes)
+
+
+def count_pairs(
+    groups: pl.DataFrame, pairs: Pairs, distances: Tensor, sizes: Tensor
+) -> tuple[list[int], Tensor, Tensor]:
+    """Return the positions of the cells of some groups, their doubled ABX counts and their number of triplets."""
+    if torch.isnan(distances).any():
+        raise NaNDistanceError
+    distances = distances.masked_fill_(pairs.self_pair, float("inf"))
+    positions = groups["__pos"].explode(empty_as_null=False).to_list()
+    return positions, paired_contributions(distances, pairs, len(positions)), sizes
+
+
+def shared_distances(
+    accessor: Accessor, pairs: Pairs, clusters: np.ndarray, distance: Distance, *, alignment: Alignment
+) -> Tensor:
+    """Distance between the X and the target of every pair, read from one matrix per cluster of groups.
+
+    :param accessor: The dataset's :py:class:`.Accessor`.
+    :param pairs: The pairs of some groups.
+    :param clusters: The cluster of each group, in increasing order from 0.
+    """
+    cluster = torch.from_numpy(clusters).to(pairs.group.device)[pairs.group]
+    span = torch.maximum(pairs.x.max(), pairs.target.max()) + 1
+    num_clusters = int(clusters[-1]) + 1
+    sides = []
+    for indices in (pairs.x, pairs.target):
+        codes, at = torch.unique(cluster * span + indices, return_inverse=True)
+        counts = torch.bincount(codes // span, minlength=num_clusters)
+        items = np.split((codes % span).cpu().numpy(), counts.cumsum(0)[:-1].cpu().numpy())
+        sides.append((items, counts, at - offsets(counts)[cluster]))
+    (all_x, num_x, row), (all_targets, num_targets, column) = sides
+    matrices = [
+        distances_between(accessor, x, targets, distance, alignment=alignment).view(-1)
+        for x, targets in zip(all_x, all_targets, strict=True)
+    ]
+    return torch.cat(matrices)[offsets(num_x * num_targets)[cluster] + row * num_targets[cluster] + column]
+
+
+def score_listed_clusters(
+    task: Task, groups: pl.DataFrame, distance: Distance, *, alignment: Alignment
+) -> Generator[tuple[list[int], Tensor, Tensor], None, None]:
+    """Score many clusters of small groups at a time. Same outputs as :py:func:`score_small_groups`."""
+    accessor = task.dataset.accessor
+    sizes = groups.group_by("cluster", maintain_order=True).agg(pl.col("pairs").sum(), pl.col("computed").first())
+    sizes = sizes.sort("cluster").select(
+        "cluster", __chunk=(pl.max_horizontal("pairs", "computed").cum_sum() - 1) // PAIRS_CHUNK
+    )
+    groups = groups.join(sizes, on="cluster", how="left").sort("cluster", maintain_order=True)
+    for chunk in groups.partition_by("__chunk", maintain_order=True):
+        pairs, triplets = list_pairs(chunk, accessor, is_symmetric=task.is_symmetric)
+        clusters = chunk["cluster"].rank("dense").to_numpy().astype(np.int64) - 1
+        distances = shared_distances(accessor, pairs, clusters, distance, alignment=alignment)
+        yield count_pairs(chunk, pairs, distances, triplets)
+
+
+@dataclass(frozen=True, slots=True)
+class GroupDistances:
+    """The distances of a group, with the ``rows``, ``positions`` and ``mask`` of its :py:class:`CellGroup`."""
+
+    distances: Tensor
+    rows: list[int]
+    positions: list[int]
+    mask: GroupMask | None
+
+
+def cluster_distances(
+    task: Task,
+    groups: pl.DataFrame,
+    distance: Distance,
+    *,
+    alignment: Alignment,
+    constraints: Constraints | None = None,
+) -> Generator[GroupDistances, None, None]:
+    """Compute one matrix per cluster of groups, and yield the part of each group.
+
+    :param task: The task the groups come from.
+    :param groups: Groups with their cluster, from :py:func:`share_groups`.
+    :param distance: The distance function to use.
+    :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
+    :param constraints: The constraints to attach to the groups, if any.
+    """
+    accessor = task.dataset.accessor
+    mask = constraint_mask(task, constraints)
+    for cluster in groups.partition_by("cluster", maintain_order=True):
+        is_shared = len(cluster) > 1
+        x, targets = (cluster[name].explode(empty_as_null=False) for name in ("index_x", "targets"))
+        if is_shared:
+            x, targets = x.unique().sort(), targets.unique().sort()
+        x, targets = x.to_numpy(), targets.to_numpy()
+        matrix = distances_between(accessor, x, targets, distance, alignment=alignment)
+        for index_x, index_a, positions, b_lists, index_targets in cluster.select(
+            *GROUP_COLUMNS, "targets"
+        ).iter_rows():
+            distances = matrix
+            if is_shared:
+                at_x, at_targets = (
+                    torch.from_numpy(items.searchsorted(np.asarray(indices, dtype=items.dtype))).to(matrix.device)
+                    for items, indices in ((x, index_x), (targets, index_targets))
+                )
+                distances = matrix[at_x].index_select(1, at_targets)
+            rows = [len(index_a), *map(len, b_lists)]
+            yield GroupDistances(
+                distances, rows, list(positions), group_mask(index_x, index_targets, len(index_a), mask)
+            )
 
 
 class GroupReducer:
@@ -659,8 +936,6 @@ class GroupReducer:
         :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
         :param is_symmetric: Whether the group is symmetric (X == A) or not.
         """
-        if self.constrained and group.mask is None:
-            raise NoConstraintsError
         distances = grouped_distances(
             group.x,
             group.targets,
@@ -669,9 +944,18 @@ class GroupReducer:
             max_rows=self._max_score_rows,
             max_elements=self._max_lattice_elements,
         )
+        self.add_distances(
+            GroupDistances(distances, group.rows, group.positions, group.mask), is_symmetric=is_symmetric
+        )
+
+    def add_distances(self, group: GroupDistances, *, is_symmetric: bool) -> None:
+        """Register a group whose distances are already computed. They are modified in place."""
+        if self.constrained and group.mask is None:
+            raise NoConstraintsError
+        distances = group.distances
         has_nan = torch.isnan(distances).any()
         self._any_nan = has_nan if self._any_nan is None else self._any_nan | has_nan
-        na, nx = group.rows[0], group.x.data.size(0)
+        na, nx = group.rows[0], distances.size(0)
         dxa = distances[:, :na]
         if is_symmetric:
             dxa.fill_diagonal_(float("inf"))

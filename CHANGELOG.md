@@ -20,6 +20,12 @@ Releases up to and including 0.8.0 predate this file and are documented at
   constraints. On the triphones of LibriSpeech dev-clean with the ZeroSpeech subsampling, on an H100, scoring goes
   from 70 s to 2.6 s across speakers, and from 6.7 s to 0.4 s within speaker. A score may change slightly
   in the rare cells where two distances are equal up to rounding.
+- Groups of cells that compare many of the same sequences share one matrix of distances, computed by blocks of
+  sequences of similar lengths. On the phonemes of DiscoPhon English dev, ignoring the context, scoring goes from 5.4 s
+  to 1.7 s within speaker and from 27 s to 8.5 s across speakers on an A40, and is about 7 to 8 times faster on CPU. A
+  custom distance is also 4 to 5 times faster on GPU, across speakers on the triphones of the same dataset. As above, a
+  score may change slightly on GPU in the cells where two distances are equal up to rounding.
+- Sequences that all have the same length are read without computing a padding mask.
 - `Dataset.from_item` and `Dataset.from_item_and_units` store the frames shared by overlapping items once, and keep
   room for the column added by the angular distance, so that the features are normalized in place. On the triphones
   of LibriSpeech dev-clean, the peak GPU memory of the ZeroSpeech ABX goes from 11.9 GB to 2.8 GB. `accessor.data` is
@@ -32,7 +38,7 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - Constraints are evaluated once per distinct combination of the labels they use, and counted in chunks of
   triplets, instead of materialising a mask of every triplet of the task: 16x faster and 20x less memory on a
   large constrained task. Constraints must be row-wise expressions; aggregations over triplets are not supported.
-- A group larger than `FASTABX_GATHER_CHUNK_ROWS` gathers its targets chunk by chunk as they are compared. Gathers are
+- A group larger than `FASTABX_GATHER_CHUNK_ROWS` is gathered chunk by chunk as it is compared. Gathers are
   also limited to 32768 frames: large groups use less memory, PyTorch caches much less of it, and they are scored
   faster because their sequences are padded less.
 - `Dataset.from_item` allocates the output once, and checks, moves and slices the features by blocks of 32 MB

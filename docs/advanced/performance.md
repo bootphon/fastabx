@@ -39,14 +39,20 @@ frame distances, 32768 frames on each side, `FASTABX_GATHER_CHUNK_ROWS` pairs an
 This applies to the groups of at most 1024 pairs, with a built-in distance and without
 [`Constraints`][fastabx.Constraints].
 
-**The other groups** are scored one by one: the large ones, and all of them on CPU, with constraints or with a
-custom distance. On a GPU and a task made of many small cells, a custom distance is therefore much slower than a
-built-in one. A group with
+**Groups that compare many of the same sequences** share one matrix of distances, on any device. All the groups of a
+speaker, or of a pair of speakers, compare the same sequences when the context is ignored: they become a single
+computation. It is split into blocks of sequences of similar lengths, so that little time is spent on padding. The
+groups that share a matrix agree on every BY and ACROSS condition, or on all of them but one. In the second case the
+matrix has distances that no group needs, at most 5 times as many as the others, and it is only used when this should
+cost less than launching the groups one by one. This is how the many small groups of a triphone task are scored across
+speakers with a custom distance on GPU, and with any distance on CPU. A matrix covers at most 2<sup>25</sup> pairs of sequences or so, unless a single group is larger.
+
+**The other groups** are scored one by one. A group with
 `nx` X, `na` A and `nb` B in total goes through three steps.
 
 **Gathering.** The rows of many small groups are read and padded in a single call to the accessor, up to
-`FASTABX_GATHER_CHUNK_ROWS` rows and 32768 frames, padding included. A larger group reads its X at once, and its A and B chunk by chunk
-when they are compared.
+`FASTABX_GATHER_CHUNK_ROWS` rows and 32768 frames, padding included. A larger group, or a matrix shared by several
+groups, is read by blocks within the same limits.
 
 **Distances.** Comparing `n` sequences of at most `s` frames against `m` sequences of at most `t`
 frames builds a frame-level lattice of `n × m × s × t` distances, which an [alignment](../api.md#alignment) then
@@ -60,8 +66,8 @@ distances is sorted once, and every B is located in it by binary search. With [`
 the triplets are compared in chunks of 2<sup>24</sup>. The constraints are evaluated once per distinct combination
 of the labels they use, not once per triplet.
 
-What is not split: the dataset itself; the X of a group, gathered at once; and the `nx × (na + nb)` matrix of
-sequence distances of a group, which is proportional to the number of pairs rather than of triplets.
+What is not split: the dataset itself, and the `nx × (na + nb)` matrix of sequence distances of a group, which is
+proportional to the number of pairs rather than of triplets.
 `FASTABX_REDUCTION_FLUSH_COLS` caps how many per-B counts are kept before they are reduced to cell scores.
 These variables are described in [Performance tuning](../api.md#perf-env).
 

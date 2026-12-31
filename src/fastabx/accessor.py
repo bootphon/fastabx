@@ -149,13 +149,16 @@ class InMemoryAccessor:
     def batched(self, indices: ArrayLike) -> Batch:
         """Get the padded data and the original sizes of the data from a list of indices."""
         idx_np = np.asarray(indices, dtype=np.int64)
-        smax = int(self._lengths_np[idx_np].max())
+        lengths = self._lengths_np[idx_np]
+        smax = int(lengths.max())
         idx = torch.from_numpy(idx_np).to(self.device)
         sizes = self._lengths.index_select(0, idx)
         starts = self._starts.index_select(0, idx)
         arange = torch.arange(smax, device=self.device)
-        mask = arange < sizes.unsqueeze(1)
         src = starts.unsqueeze(1) + arange
+        if lengths.min() == smax:  # Nothing to pad.
+            return Batch(self.data.index_select(0, src.view(-1)).view(idx.size(0), smax, -1), sizes)
+        mask = arange < sizes.unsqueeze(1)
         src.mul_(mask)
         gathered = self.data.index_select(0, src.view(-1)).view(idx.size(0), smax, -1)
         gathered.mul_(mask.unsqueeze(-1))

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -17,17 +18,22 @@ import torch
 from torch.testing import assert_close
 from torchdtw import dtw_batch
 
-from fastabx import Batch, Dataset, InMemoryAccessor, Task
+from fastabx import Batch, Dataset, InMemoryAccessor, Subsampler, Task
 from fastabx.accessor import ArrayLike
 from fastabx.constraints import constraints_all_different
 from fastabx.distance import DistanceName, IdenticalDistanceDimensionError, abx_on_cell, distance_function
 from fastabx.group import (
     GroupReducer,
+    count_unique,
+    distances_between,
     find_groups,
     group_cells,
     grouped_contributions,
+    length_blocks,
+    matrix_blocks,
     pair_blocks,
     score_small_groups,
+    share_groups,
     split_groups,
 )
 from fastabx.score import score_task
@@ -41,10 +47,31 @@ ONE_BY_ONE = {"cpu": 0, "cuda": 0}
 MANY_AT_A_TIME = {"cpu": 2**60, "cuda": 2**60}
 
 
-@pytest.fixture(params=[ONE_BY_ONE, MANY_AT_A_TIME], ids=["one-by-one", "many"])
-def engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Score every unconstrained group with a built-in distance one by one, or many at a time."""
-    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", request.param)
+ENGINES = ["gathered", "blocks", "sliced", "listed", "many"]
+
+
+def use_engine(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Choose how the groups are scored, whatever would be the fastest.
+
+    ``gathered``: one by one, read together. ``blocks``: one by one, each read by blocks of similar lengths. ``sliced``
+    and ``listed``: from a matrix shared by several groups, that are counted one by one or together. ``many``: from a
+    list of pairs, for the unconstrained groups with a built-in distance.
+    """
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME if name == "many" else ONE_BY_ONE)
+    monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_LISTED_GROUP", MANY_AT_A_TIME if name == "listed" else ONE_BY_ONE)
+    launch = 0 if name == "blocks" else 2**40  # A free launch is never worth sharing, a costly one always is.
+    monkeypatch.setattr("fastabx.group.LAUNCH_COST", {"cpu": launch, "cuda": launch})
+    monkeypatch.setattr("fastabx.group.LAUNCHES_PER_CLUSTER", 1)
+    monkeypatch.setattr("fastabx.group.MAX_WASTE", 2**20)
+    if name == "gathered":
+        monkeypatch.setattr("fastabx.group.condition_columns", lambda _: [])
+
+
+@pytest.fixture(params=ENGINES)
+def engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Score every group in the same way."""
+    use_engine(monkeypatch, request.param)
+    return request.param
 
 
 def _normalize_for_distance(features: np.ndarray, distance: DistanceName) -> np.ndarray:
@@ -479,10 +506,11 @@ def test_ties_and_infinite_distances_are_counted_like_one_by_one(
     features = np.array(values, dtype=np.float32)[:, None]
     task = Task(Dataset.from_numpy(features, {"phone": phones}, device=device), on="phone")
     results = []
-    for engine in (ONE_BY_ONE, MANY_AT_A_TIME):
-        monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", engine)
-        results.append(score_task(task, distance_function("euclidean"), alignment=dtw_batch))
-    assert results[0] == results[1]
+    for engine in ENGINES:
+        with monkeypatch.context() as patch:
+            use_engine(patch, engine)
+            results.append(score_task(task, distance_function("euclidean"), alignment=dtw_batch))
+    assert all(result == results[0] for result in results)
     assert results[0][0] == [float(abx_on_cell(cell, "euclidean")) for cell in task]
 
 
@@ -544,14 +572,14 @@ def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) 
     assert score_task(Task(custom, on="phone"), distance_function("euclidean"), alignment=dtw_batch) == expected
 
 
-def test_groups_are_scored_one_by_one_on_cpu(tiny_dataset: Dataset, device: torch.device) -> None:
-    """Scoring many groups at a time is slower on CPU, especially with few threads."""
+def test_pairs_are_not_listed_on_cpu(tiny_dataset: Dataset, device: torch.device) -> None:
+    """Comparing a list of pairs is slower on CPU, especially with few threads."""
     small, large = split_groups(Task(tiny_dataset, on="phone"), distance_function("euclidean"))
     assert (len(small) == 0) == (device.type == "cpu")
     assert (len(large) == 0) == (device.type == "cuda")
 
 
-def test_custom_distance_and_constraints_are_scored_one_by_one(
+def test_pairs_are_not_listed_with_a_custom_distance_or_constraints(
     monkeypatch: pytest.MonkeyPatch, tiny_dataset: Dataset
 ) -> None:
     monkeypatch.setattr("fastabx.group.MAX_PAIRS_IN_SMALL_GROUP", MANY_AT_A_TIME)
@@ -573,25 +601,24 @@ def test_custom_distance_and_constraints_are_scored_one_by_one(
 def test_frames_read_at_once_are_bounded_without_changing_the_scores(
     monkeypatch: pytest.MonkeyPatch, device: torch.device, max_frames: int, *, across: bool
 ) -> None:
-    """No read is padded to more than the limit, except for the X of a group and for a single sequence."""
+    """No read is padded to more than the limit, except for a single sequence."""
     monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", max_frames)
     dataset = _sequence_dataset("euclidean", device)
     task = Task(dataset, on="phone", by=["context"], across=["speaker"] if across else None)
     expected = [float(abx_on_cell(cell, "euclidean")) for cell in task]
-    reads: list[tuple[list[int], int]] = []
+    reads: list[tuple[int, int]] = []
     batched = dataset.accessor.batched
 
     def record(indices: ArrayLike) -> Batch:
         batch = batched(indices)
-        reads.append((sorted(np.asarray(indices).tolist()), batch.data.size(0) * batch.data.size(1)))
+        reads.append((batch.data.size(0), batch.data.size(0) * batch.data.size(1)))
         return batch
 
     monkeypatch.setattr(dataset.accessor, "batched", record)
     scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     assert scores == expected
-    all_x = [sorted(index_x) for index_x in task.cells["index_x"].to_list()]
     assert reads
-    assert all(frames <= max_frames or len(rows) == 1 or rows in all_x for rows, frames in reads)
+    assert all(frames <= max_frames or rows == 1 for rows, frames in reads)
 
 
 def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -609,3 +636,171 @@ def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> Non
         rows, s1, s2 = stop - start, x[start:stop].max(), target[start]
         assert (target[start:stop] == s2).all()
         assert rows == 1 or (rows <= 7 and rows * s1 * s2 <= 60 and rows * max(s1, s2) <= 40)
+
+
+def _mixed_lengths_dataset(device: torch.device) -> Dataset:
+    """Return items of 1 to 12 frames, in unbalanced phones, contexts and speakers."""
+    rng = np.random.default_rng(8)
+    lengths = rng.integers(1, 13, 90)
+    ends = lengths.cumsum()
+    indices = {i: (int(end - length), int(end)) for i, (length, end) in enumerate(zip(lengths, ends, strict=True))}
+    labels = {
+        "phone": rng.choice(["a", "b", "c", "d"], 90, p=[0.4, 0.3, 0.2, 0.1]).tolist(),
+        "context": rng.choice(["c1", "c2"], 90).tolist(),
+        "speaker": rng.choice(["s1", "s2", "s3"], 90).tolist(),
+    }
+    features = torch.from_numpy(rng.standard_normal((int(ends[-1]), 3)).astype(np.float32))
+    return Dataset(pl.DataFrame(labels), InMemoryAccessor(indices, features, device))
+
+
+TASKS = {
+    "by context and speaker": (["context", "speaker"], None),
+    "by speaker": (["speaker"], None),
+    "by context across speaker": (["context"], ["speaker"]),
+    "across speaker": (None, ["speaker"]),
+    "across both": (None, ["context", "speaker"]),
+    "on only": (None, None),
+}
+
+
+@pytest.mark.usefixtures("engine")
+@pytest.mark.parametrize("conditions", TASKS.values(), ids=TASKS.keys())
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("subsampled", [False, True])
+def test_every_engine_matches_per_cell(
+    device: torch.device, conditions: tuple[list[str] | None, list[str] | None], *, custom: bool, subsampled: bool
+) -> None:
+    """The scores do not depend on the way distances are computed, whatever the task and the distance."""
+    by, across = conditions
+    subsampler = Subsampler(3, 2) if subsampled else None
+    task = Task(_mixed_lengths_dataset(device), on="phone", by=by, across=across, subsampler=subsampler)
+    distance = distance_function("euclidean")
+    if custom:
+        distance = partial(distance)
+    scores, sizes = score_task(task, distance, alignment=dtw_batch)
+    assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+    assert sizes == [len(cell) for cell in task]
+
+
+def test_every_engine_gives_the_same_constrained_scores(monkeypatch: pytest.MonkeyPatch, device: torch.device) -> None:
+    task = Task(_mixed_lengths_dataset(device), on="phone", by=["context"])
+    constraints = constraints_all_different("speaker")
+    results = []
+    for engine in ENGINES:
+        with monkeypatch.context() as patch:
+            use_engine(patch, engine)
+            distance = distance_function("euclidean")
+            results.append(score_task(task, distance, alignment=dtw_batch, constraints=constraints))
+    assert all(result == results[0] for result in results)
+    assert any(score is not None for score in results[0][0])
+
+
+@pytest.mark.parametrize("engine_name", ["sliced", "listed"])
+def test_groups_share_their_launches(monkeypatch: pytest.MonkeyPatch, device: torch.device, engine_name: str) -> None:
+    """A custom distance is called once per cluster, with the same scores for the cells of a task with other labels."""
+    use_engine(monkeypatch, engine_name)
+    calls = []
+
+    def custom(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        calls.append((len(x), len(y)))
+        return distance_function("euclidean")(x, y)
+
+    task = Task(_mixed_lengths_dataset(device), on="phone", by=["context", "speaker"])
+    scores, _ = score_task(task, custom, alignment=dtw_batch)
+    assert len(calls) < 6 < len(find_groups(task.cells))
+    calls.clear()
+    # Without the conditions, the groups are not known to have anything in common.
+    precomputed = Task.from_cells(task.dataset, task.cells, is_symmetric=True)
+    assert score_task(precomputed, custom, alignment=dtw_batch)[0] == scores
+    assert len(calls) == len(find_groups(task.cells))
+
+
+@pytest.mark.parametrize("max_pairs", [1, 1000, 2**25])
+def test_shared_matrices_are_bounded(monkeypatch: pytest.MonkeyPatch, device: torch.device, max_pairs: int) -> None:
+    use_engine(monkeypatch, "sliced")
+    monkeypatch.setattr("fastabx.group.MAX_SHARED_PAIRS", max_pairs)
+    task = Task(_mixed_lengths_dataset(device), on="phone", by=["speaker"])
+    clusters, others = share_groups(task, find_groups(task.cells, ["speaker"]))
+    shared = clusters.filter(pl.len().over("cluster") > 1)
+    assert len(clusters) + len(others) == len(find_groups(task.cells))
+    assert (len(shared) == 0) == (max_pairs == 1)
+    assert (shared["computed"] <= 2 * max_pairs).all()
+    scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
+    assert scores == [float(abx_on_cell(cell, "euclidean")) for cell in task]
+
+
+@pytest.mark.parametrize("kept_frames", [0, 2**17])
+def test_distances_between_keeps_the_order_of_its_inputs(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, kept_frames: int
+) -> None:
+    monkeypatch.setattr("fastabx.group.MAX_KEPT_FRAMES", kept_frames)
+    monkeypatch.setattr("fastabx.group.LAUNCH_COST", {"cpu": 1, "cuda": 1})
+    accessor = _mixed_lengths_dataset(device).accessor
+    rng = np.random.default_rng(0)
+    x, targets = rng.permutation(90)[:20], rng.integers(0, 90, 30)  # The targets may be repeated.
+    distance = distance_function("euclidean")
+    got = distances_between(accessor, x, targets, distance, alignment=dtw_batch)
+    batch_x, batch_targets = accessor.batched(x), accessor.batched(targets)
+    cost = distance(batch_x.data, batch_targets.data)
+    assert torch.equal(got, dtw_batch(cost, batch_x.sizes, batch_targets.sizes, symmetric=False))
+
+
+def test_distances_between_nothing_is_rejected(tiny_dataset: Dataset) -> None:
+    empty = np.array([], dtype=np.int64)
+    with pytest.raises(ValueError, match="nothing to compare"):
+        distances_between(tiny_dataset.accessor, empty, empty, distance_function("euclidean"), alignment=dtw_batch)
+
+
+@pytest.mark.parametrize("ratio", [1.25, 2.0, float("inf")])
+def test_length_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch, ratio: float) -> None:
+    monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "7")
+    monkeypatch.setattr("fastabx.group.MAX_GATHERED_FRAMES", 40)
+    lengths = np.sort(np.random.default_rng(0).integers(1, 60, 300))
+    blocks = length_blocks(lengths, ratio)
+    assert [start for start, _ in blocks] == [0, *(stop for _, stop in blocks[:-1])]
+    assert blocks[-1][1] == 300
+    for start, stop in blocks:
+        rows, longest = stop - start, lengths[stop - 1]
+        assert longest <= ratio * lengths[start]
+        assert rows == 1 or (rows <= 7 and rows * longest <= 40)
+
+
+def test_matrix_blocks_trade_padding_for_launches() -> None:
+    lengths = np.sort(np.random.default_rng(0).integers(1, 60, 300))
+    numbers = [len(matrix_blocks(lengths, lengths, launch)[0]) for launch in (1, 10**6, 10**12)]
+    assert numbers == sorted(numbers, reverse=True)
+    assert numbers[0] > numbers[1] > numbers[2] == 1
+
+
+def test_count_unique() -> None:
+    lists = pl.Series([[0, 5], [5, 5, 7], [0], [9, 5]])
+    assert count_unique(np.array([0, 0, 1, 0]), lists).tolist() == [4, 1]
+
+
+@pytest.mark.usefixtures("engine")
+def test_conditions_can_have_any_name(device: torch.device) -> None:
+    """The labels of the user do not collide with the columns that describe the groups."""
+    dataset = _mixed_lengths_dataset(device)
+    names = {"context": "cluster", "speaker": "pairs"}
+    renamed = Dataset(dataset.labels.rename(names), dataset.accessor)
+    expected, _ = score_task(
+        Task(dataset, on="phone", by=["context"], across=["speaker"]),
+        distance_function("euclidean"),
+        alignment=dtw_batch,
+    )
+    task = Task(renamed, on="phone", by=["cluster"], across=["pairs"])
+    assert score_task(task, distance_function("euclidean"), alignment=dtw_batch)[0] == expected
+
+
+@pytest.mark.parametrize("max_waste", [1, 2, 2**20])
+def test_distances_computed_for_no_group_are_bounded(
+    monkeypatch: pytest.MonkeyPatch, device: torch.device, max_waste: int
+) -> None:
+    use_engine(monkeypatch, "sliced")
+    monkeypatch.setattr("fastabx.group.MAX_WASTE", max_waste)
+    task = Task(_mixed_lengths_dataset(device), on="phone", by=["context", "speaker"])
+    clusters, others = share_groups(task, find_groups(task.cells, ["context", "speaker"]))
+    assert len(others) == 0
+    waste = clusters.group_by("cluster").agg(pl.col("computed").first() / pl.col("pairs").sum())["computed"]
+    assert waste.max() == 1 if max_waste == 1 else (waste > 1).any()
+    assert (waste <= max_waste).all()
