@@ -6,11 +6,11 @@ import polars as pl
 import polars.selectors as cs
 
 from fastabx.accessor import Batch
-from fastabx.verify import MIN_A_LEN, verify_cell
+from fastabx.verify import CELL_INDEX_COLUMNS, MIN_A_LEN, verify_cell
 
 __all__ = ["Cell"]
 
-INDEX_COLUMNS = cs.by_name("index_a", "index_b", "index_x", require_all=False)
+INDEX_COLUMNS = cs.by_name(*CELL_INDEX_COLUMNS, require_all=False)
 
 
 @dataclass(frozen=True)

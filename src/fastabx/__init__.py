@@ -4,8 +4,15 @@ from fastabx.accessor import Accessor, Batch, InMemoryAccessor
 from fastabx.alignment import Alignment, AlignmentName
 from fastabx.cell import Cell
 from fastabx.constraints import Constraints, NoConstraintsError, constraints_all_different
-from fastabx.dataset import (
-    Dataset,
+from fastabx.dataset import Dataset
+from fastabx.distance import (
+    Distance,
+    DistanceName,
+    IdenticalDistanceDimensionError,
+    abx_on_cell,
+)
+from fastabx.limits import InvalidEnvironmentVariableError
+from fastabx.loading import (
     EmptyFeaturesError,
     FeaturesSizeError,
     FrequencyTypeError,
@@ -15,13 +22,6 @@ from fastabx.dataset import (
     TimesArrayDimensionError,
     TimesArrayFrontiersError,
 )
-from fastabx.distance import (
-    Distance,
-    DistanceName,
-    IdenticalDistanceDimensionError,
-    abx_on_cell,
-)
-from fastabx.limits import InvalidEnvironmentVariableError
 from fastabx.pooling import PooledDataset, PoolingName, pool_dataset
 from fastabx.score import CollapseError, EmptyScoreError, Score
 from fastabx.subsample import Subsampler

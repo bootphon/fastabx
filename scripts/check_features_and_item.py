@@ -11,15 +11,16 @@ from pathlib import Path
 import polars as pl
 import torch
 
-from fastabx.dataset import Dataset, find_all_files, item_frontiers, read_labels
+from fastabx.dataset import Dataset
+from fastabx.loading import ItemColumns, find_all_files, item_frontiers, read_labels
 
 
 def dummy_dataset_from_item(item: str | Path, frequency: int | str | Decimal) -> Dataset:
     """Dataset with the labels of an item file and a single constant feature."""
     return Dataset.from_dataframe(
-        read_labels(item, "#file", "onset", "offset")
+        read_labels(item, ItemColumns())
         .with_columns(pl.lit(0).alias("dummy"))
-        .with_columns(*item_frontiers(frequency, "onset", "offset")),
+        .with_columns(*item_frontiers(frequency, ItemColumns())),
         "dummy",
     )
 

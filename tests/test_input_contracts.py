@@ -31,8 +31,8 @@ from fastabx import (
     pool_dataset,
 )
 from fastabx.alignment import alignment_function
-from fastabx.dataset import decimal_frequency, load_data_from_item, load_data_from_item_with_times
 from fastabx.distance import distance_function, euclidean_distance
+from fastabx.loading import ItemColumns, decimal_frequency, load_data_from_item, load_data_from_item_with_times
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64, torch.int64])
@@ -91,9 +91,7 @@ def _timestamp_dataset(
         labels,
         lambda x: x,
         lambda x: x,
-        "file",
-        "start",
-        "stop",
+        ItemColumns("file", "start", "stop"),
         device,
         progress=False,
     )
@@ -217,9 +215,7 @@ def test_item_feature_dimension_consistency(device: torch.device) -> None:
             labels,
             2,
             lambda x: x,
-            "file",
-            "start",
-            "stop",
+            ItemColumns("file", "start", "stop"),
             device,
             progress=False,
         )
@@ -403,9 +399,7 @@ def test_timestamp_search_matches_a_mask_over_every_frame(seed: int, device: tor
         labels,
         lambda x: x,
         lambda x: x,
-        "file",
-        "start",
-        "stop",
+        ItemColumns("file", "start", "stop"),
         device,
         progress=False,
     )
@@ -418,9 +412,9 @@ def test_feature_files_with_different_dtypes_need_an_explicit_dtype(device: torc
     labels = pl.DataFrame({"#file": ["f1", "f2"], "onset": [Decimal(0)] * 2, "offset": [Decimal("0.1")] * 2})
     files = {"f1": torch.zeros(10, 2, dtype=torch.float32), "f2": torch.zeros(10, 2, dtype=torch.float64)}
     with pytest.raises(InvalidFeaturesError, match="dtype"):
-        load_data_from_item(files, labels, 50, lambda x: x, "#file", "onset", "offset", device, progress=False)
+        load_data_from_item(files, labels, 50, lambda x: x, ItemColumns(), device, progress=False)
     accessor = load_data_from_item(
-        files, labels, 50, lambda x: x, "#file", "onset", "offset", device, dtype=torch.float64, progress=False
+        files, labels, 50, lambda x: x, ItemColumns(), device, dtype=torch.float64, progress=False
     )
     assert accessor.data.dtype == torch.float64
 
@@ -444,7 +438,7 @@ def _load_frames(
             "offset": [(Decimal(end) / 50).quantize(Decimal("0.01")) for _, _, end in bounds],
         }
     )
-    args = ("#file", "onset", "offset", device)
+    args = (ItemColumns(), device)
     if loader == "item":
         return load_data_from_item(files, labels, 50, lambda x: x, *args, dtype=dtype, progress=False)
     times = {f: (torch.arange(len(x), dtype=torch.float64) + 0.5) / 50 for f, x in files.items()}
@@ -474,11 +468,11 @@ def test_missing_files_are_reported_before_any_reading(missing: str, device: tor
     def maker(_path: int) -> torch.Tensor:
         pytest.fail("a file has been read")
 
-    columns = ("file", "start", "stop", device)
+    args = (ItemColumns("file", "start", "stop"), device)
     with pytest.raises(FileNotFoundError, match="1 files missing"):
-        load_data_from_item_with_times(paths["features"], paths["times"], labels, maker, maker, *columns)
+        load_data_from_item_with_times(paths["features"], paths["times"], labels, maker, maker, *args)
     with pytest.raises(FileNotFoundError, match="1 files missing"):
-        load_data_from_item(paths[missing], labels, 1, maker, *columns)
+        load_data_from_item(paths[missing], labels, 1, maker, *args)
 
 
 @pytest.mark.parametrize("loader", ["item", "times"])

@@ -37,6 +37,7 @@ repos:
   hooks:
     - id: uv-lock
     - id: uv-audit
+      args: [ --ignore, GHSA-rr9w-vmjp-9cg9 ] # pillow 13.0.0: no fix available
 - repo: https://github.com/astral-sh/ty-pre-commit
   rev: fd00f93b7c358efd655079ccb094c0dc2afef32b  # frozen: v1.0.0
   hooks:

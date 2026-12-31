@@ -1,8 +1,9 @@
-"""Tests for ``fastabx.dataset`` — constructors, accessors, and on-disk I/O paths."""
+"""Tests for ``fastabx.dataset`` and ``fastabx.loading`` — constructors, accessors, and on-disk I/O paths."""
 
 import json
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -13,11 +14,13 @@ from hypothesis import strategies as st
 
 from fastabx import Dataset, PooledDataset
 from fastabx.accessor import Batch, InMemoryAccessor
-from fastabx.dataset import (
+from fastabx.limits import Limits
+from fastabx.loading import (
     EmptyFeaturesError,
     FeaturesSizeError,
     FrequencyTypeError,
     InvalidItemFileError,
+    ItemColumns,
     NonFiniteError,
     SharedFrames,
     TimesArrayDimensionError,
@@ -30,7 +33,6 @@ from fastabx.dataset import (
     parse_times,
     read_labels,
 )
-from fastabx.limits import Limits
 from fastabx.utils import resolve_device
 from tests.conftest import accessor_data
 
@@ -116,7 +118,7 @@ def test_from_numpy_polars_labels() -> None:
 def test_from_numpy_pandas_labels() -> None:
     pd = pytest.importorskip("pandas")
     features = np.arange(6, dtype=np.float32).reshape(3, 2)
-    labels = pd.DataFrame({"phone_id": [0, 1, 2]})  # numpy-backed dtype — no pyarrow needed
+    labels: Any = pd.DataFrame({"phone_id": [0, 1, 2]})  # numpy-backed dtype — no pyarrow needed
     ds = Dataset.from_numpy(features, labels)
     assert ds.labels.columns == ["phone_id"]
     assert len(ds.accessor) == 3
@@ -206,7 +208,7 @@ def test_in_memory_accessor_lengths_and_batched(device: torch.device) -> None:
 def test_read_labels_item(tmp_path: Path) -> None:
     path = tmp_path / "data.item"
     path.write_text("#file onset offset phone\nf1 0.1 0.2 a\nf1 0.3 0.4 b\n")
-    df = read_labels(path, "#file", "onset", "offset")
+    df = read_labels(path, ItemColumns())
     assert df.columns == ["#file", "onset", "offset", "phone"]
     assert df["onset"].dtype == pl.Decimal
     assert df["offset"].dtype == pl.Decimal
@@ -215,14 +217,14 @@ def test_read_labels_item(tmp_path: Path) -> None:
 def test_read_labels_csv(tmp_path: Path) -> None:
     path = tmp_path / "data.csv"
     path.write_text("#file,onset,offset,phone\nf1,0.1,0.2,a\n")
-    df = read_labels(path, "#file", "onset", "offset")
+    df = read_labels(path, ItemColumns())
     assert df.columns == ["#file", "onset", "offset", "phone"]
 
 
 def test_read_labels_jsonl(tmp_path: Path) -> None:
     path = tmp_path / "data.jsonl"
     path.write_text(json.dumps({"#file": "f1", "onset": "0.1", "offset": "0.2", "phone": "a"}) + "\n")
-    df = read_labels(path, "#file", "onset", "offset")
+    df = read_labels(path, ItemColumns())
     assert df.columns == ["#file", "onset", "offset", "phone"]
 
 
@@ -283,7 +285,7 @@ def test_read_labels_unsupported_extension(tmp_path: Path) -> None:
     path = tmp_path / "data.bogus"
     path.write_text("noop")
     with pytest.raises(InvalidItemFileError, match="not supported"):
-        read_labels(path, "#file", "onset", "offset")
+        read_labels(path, ItemColumns())
 
 
 def test_decimal_frequency_accepts_int_str_decimal() -> None:
@@ -304,10 +306,28 @@ def test_item_frontiers_basic() -> None:
             "offset": [Decimal("0.3"), Decimal("0.5")],
         }
     )
-    start, end = item_frontiers(10, "onset", "offset")
+    start, end = item_frontiers(10, ItemColumns())
     out = df.select(start, end)
     assert out["start"].to_list() == [1, 3]
     assert out["end"].to_list() == [3, 5]  # +1 vs floor because librilight bug is off by default
+
+
+def test_librilight_bug_changes_frontiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    df = pl.DataFrame(
+        {
+            "onset": [Decimal("0.1")],
+            "offset": [Decimal("0.3")],
+        }
+    )
+
+    monkeypatch.delenv("FASTABX_WITH_LIBRILIGHT_BUG", raising=False)
+    _, end = item_frontiers(10, ItemColumns())
+    end_default = df.select(end)["end"][0]
+
+    monkeypatch.setenv("FASTABX_WITH_LIBRILIGHT_BUG", "1")
+    _, end = item_frontiers(10, ItemColumns())
+    end_buggy = df.select(end)["end"][0]
+    assert end_default - end_buggy == 1
 
 
 def test_find_all_files(tmp_path: Path) -> None:
@@ -334,7 +354,7 @@ def test_load_data_from_item_missing_file_raises(device: torch.device) -> None:
         return torch.zeros(10, 3)
 
     with pytest.raises(FileNotFoundError, match="missing"):
-        load_data_from_item(mapping, labels, 50, loader, "#file", "onset", "offset", device)
+        load_data_from_item(mapping, labels, 50, loader, ItemColumns(), device)
 
 
 def test_load_data_from_item_feature_maker_key_error_propagates(device: torch.device) -> None:
@@ -345,7 +365,7 @@ def test_load_data_from_item_feature_maker_key_error_propagates(device: torch.de
         raise KeyError(msg)
 
     with pytest.raises(KeyError, match="bug inside the feature maker"):
-        load_data_from_item({"f1": Path("f1.pt")}, labels, 50, loader, "#file", "onset", "offset", device)
+        load_data_from_item({"f1": Path("f1.pt")}, labels, 50, loader, ItemColumns(), device)
 
 
 def test_load_data_from_item_non_finite_raises(device: torch.device) -> None:
@@ -362,7 +382,7 @@ def test_load_data_from_item_non_finite_raises(device: torch.device) -> None:
         return bad
 
     with pytest.raises(NonFiniteError, match="f1"):
-        load_data_from_item({"f1": "anything"}, labels, 50, loader, "#file", "onset", "offset", device)
+        load_data_from_item({"f1": "anything"}, labels, 50, loader, ItemColumns(), device)
 
 
 def test_load_data_from_item_features_size_error(device: torch.device) -> None:
@@ -378,7 +398,7 @@ def test_load_data_from_item_features_size_error(device: torch.device) -> None:
         return torch.zeros(5, 3)  # way too short
 
     with pytest.raises(FeaturesSizeError, match="f1"):
-        load_data_from_item({"f1": "anything"}, labels, 50, loader, "#file", "onset", "offset", device)
+        load_data_from_item({"f1": "anything"}, labels, 50, loader, ItemColumns(), device)
 
 
 def test_load_data_from_item_empty_features_error(device: torch.device) -> None:
@@ -394,7 +414,7 @@ def test_load_data_from_item_empty_features_error(device: torch.device) -> None:
         return torch.zeros(100, 3)
 
     with pytest.raises(EmptyFeaturesError):
-        load_data_from_item({"f1": "anything"}, labels, 50, loader, "#file", "onset", "offset", device)
+        load_data_from_item({"f1": "anything"}, labels, 50, loader, ItemColumns(), device)
 
 
 def test_load_data_from_item_with_times_dimension_error(tmp_path: Path, device: torch.device) -> None:
@@ -416,9 +436,7 @@ def test_load_data_from_item_with_times_dimension_error(tmp_path: Path, device: 
             labels,
             torch.load,
             torch.load,
-            "#file",
-            "onset",
-            "offset",
+            ItemColumns(),
             device,
         )
 
@@ -441,9 +459,7 @@ def test_load_data_from_item_with_times_happy_path(tmp_path: Path, device: torch
         labels,
         torch.load,
         torch.load,
-        "#file",
-        "onset",
-        "offset",
+        ItemColumns(),
         device,
     )
     assert set(accessor.indices) == {0, 1}
@@ -479,7 +495,7 @@ def test_load_data_from_item_with_times_missing_file_raises(device: torch.device
         return torch.zeros(10, 3)
 
     with pytest.raises(FileNotFoundError, match="missing"):
-        load_data_from_item_with_times({}, {}, labels, loader, loader, "#file", "onset", "offset", device)
+        load_data_from_item_with_times({}, {}, labels, loader, loader, ItemColumns(), device)
 
 
 def test_load_data_from_item_with_times_time_maker_key_error_propagates(device: torch.device) -> None:
@@ -494,7 +510,7 @@ def test_load_data_from_item_with_times_time_maker_key_error_propagates(device: 
 
     paths = {"f1": "f1.pt"}
     with pytest.raises(KeyError, match="bug inside the time maker"):
-        load_data_from_item_with_times(paths, paths, labels, features, times, "#file", "onset", "offset", device)
+        load_data_from_item_with_times(paths, paths, labels, features, times, ItemColumns(), device)
 
 
 def test_load_data_from_item_with_times_non_finite_raises(device: torch.device) -> None:
@@ -519,9 +535,7 @@ def test_load_data_from_item_with_times_non_finite_raises(device: torch.device) 
             labels,
             feature_loader,
             time_loader,
-            "#file",
-            "onset",
-            "offset",
+            ItemColumns(),
             device,
         )
 
@@ -545,9 +559,7 @@ def test_load_data_from_item_with_times_frontiers_error(tmp_path: Path, device: 
             labels,
             torch.load,
             torch.load,
-            "#file",
-            "onset",
-            "offset",
+            ItemColumns(),
             device,
         )
 
@@ -559,7 +571,7 @@ def test_load_data_from_item_with_times_selects_first_frame_only(tmp_path: Path,
     torch.save(torch.tensor([0.0, 1.0, 2.0, 3.0, 4.0]), times_path)
     labels = pl.DataFrame({"#file": ["f1"], "onset": [Decimal("0.0")], "offset": [Decimal("0.0")]})
     accessor = load_data_from_item_with_times(
-        {"f1": features_path}, {"f1": times_path}, labels, torch.load, torch.load, "#file", "onset", "offset", device
+        {"f1": features_path}, {"f1": times_path}, labels, torch.load, torch.load, ItemColumns(), device
     )
     assert accessor.indices == {0: (0, 1)}
     assert accessor.data.cpu().tolist() == [[0.0, 1.0, 2.0]]  # exactly frame 0
@@ -708,7 +720,7 @@ def test_items_do_not_depend_on_the_loading_blocks(
         return view
 
     accessor = load_data_from_item(
-        {name: name for name in files}, labels, 1, feature_maker, "#file", "onset", "offset", device, dtype=dtype
+        {name: name for name in files}, labels, 1, feature_maker, ItemColumns(), device, dtype=dtype
     )
     assert accessor.data.device.type == device.type
     assert accessor.data.dtype == (dtype or torch.float32)
@@ -728,7 +740,7 @@ def test_non_finite_file_is_named_among_the_files_of_its_block(
     mapping = {name: name for name in files}
 
     def load(dtype: torch.dtype | None) -> None:
-        load_data_from_item(mapping, labels, 1, files.__getitem__, "#file", "onset", "offset", device, dtype=dtype)
+        load_data_from_item(mapping, labels, 1, files.__getitem__, ItemColumns(), device, dtype=dtype)
 
     files["f2"][3, 1] = 1e300  # Only overflows once converted, and outside of the items.
     load(None)
@@ -762,6 +774,6 @@ def test_loaded_features_have_no_additional_column(device: torch.device, dtype: 
     """The three items share some frames, which are stored once, with nothing else."""
     features = torch.arange(24, dtype=dtype).view(8, 3)
     labels = pl.DataFrame({"#file": ["f"] * 3, "onset": map(Decimal, (2, 0, 1)), "offset": map(Decimal, (6, 3, 4))})
-    accessor = load_data_from_item({"f": features}, labels, 1, lambda x: x, "#file", "onset", "offset", device)
+    accessor = load_data_from_item({"f": features}, labels, 1, lambda x: x, ItemColumns(), device)
     assert accessor.data.untyped_storage().nbytes() == accessor.data.numel() * accessor.data.element_size()
     assert torch.equal(accessor.data.cpu(), features[: accessor.data.size(0)])

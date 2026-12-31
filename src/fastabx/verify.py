@@ -1,6 +1,5 @@
 """Safety checks for the public API."""
 
-from collections.abc import Sequence
 from itertools import chain
 from numbers import Integral
 
@@ -79,10 +78,27 @@ def verify_no_nan_distance(*distances: Tensor) -> None:
         raise NaNDistanceError
 
 
+# Columns of the cells of a task, besides its conditions.
+CELL_INDEX_COLUMNS = ("index_a", "index_b", "index_x")
+CELL_COLUMNS = ("header", "description", *CELL_INDEX_COLUMNS)
+
 NDIM = 3
 MIN_A_LEN = 2  # Minimum length of A in the ABX task.
 INVALID_COLUMN_SUFFIX = ("_a", "_b", "_x")
-INVALID_COLUMN_NAMES = {"index", "score", "size", "is_valid", "__cell", "__group", "__lookup", "__pos", "__triplet"}
+INVALID_COLUMN_NAMES = {
+    "description",
+    "header",
+    "index",
+    "is_valid",
+    "len",
+    "score",
+    "size",
+    "__cell",
+    "__group",
+    "__lookup",
+    "__pos",
+    "__triplet",
+}
 
 
 class LabelReservedNameError(ValueError):
@@ -239,10 +255,6 @@ def verify_task_is_not_empty(num_cells: int, on: str, by: list[str], across: lis
         raise EmptyTaskError(on, by, across)
 
 
-PRECOMPUTED_INDEX_COLUMNS = ("index_a", "index_b", "index_x")
-REQUIRED_PRECOMPUTED_CELL_COLUMNS = ("header", "description", *PRECOMPUTED_INDEX_COLUMNS)
-
-
 class PrecomputedCellsError(ValueError):
     """The precomputed cells DataFrame is not shaped like what ``Task`` expects."""
 
@@ -256,14 +268,14 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
     matrix diagonal and so requires X and A to be the same set in the same order) and that every
     ``index_a`` holds at least ``MIN_A_LEN`` rows.
     """
-    missing = [c for c in REQUIRED_PRECOMPUTED_CELL_COLUMNS if c not in cells.columns]
+    missing = [c for c in CELL_COLUMNS if c not in cells.columns]
     if missing:
         msg = f"Precomputed cells are missing required columns: {missing}"
         raise PrecomputedCellsError(msg)
     if cells.is_empty():
         msg = "Precomputed cells are empty: a task needs at least one cell to be scored."
         raise PrecomputedCellsError(msg)
-    for col in PRECOMPUTED_INDEX_COLUMNS:
+    for col in CELL_INDEX_COLUMNS:
         dtype = cells.schema[col]
         if not (isinstance(dtype, pl.List) and dtype.inner.is_integer()):
             msg = f"Column {col!r} must be a list of integers, got {dtype}"
@@ -273,7 +285,7 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
         ).item():
             msg = f"Column {col!r} must not contain null lists or null indices"
             raise PrecomputedCellsError(msg)
-    empty_cols = [col for col in PRECOMPUTED_INDEX_COLUMNS if (cells[col].list.len() == 0).any()]
+    empty_cols = [col for col in CELL_INDEX_COLUMNS if (cells[col].list.len() == 0).any()]
     if empty_cols:
         msg = f"Precomputed cells contain empty index lists in column(s): {empty_cols}"
         raise PrecomputedCellsError(msg)
@@ -288,8 +300,8 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
             )
             raise PrecomputedCellsError(msg)
     # Every list holds at least one index and no null, so the bounds are always defined.
-    lowest = min(cells.select(pl.col(col).list.min().min()).item() for col in PRECOMPUTED_INDEX_COLUMNS)
-    highest = max(cells.select(pl.col(col).list.max().max()).item() for col in PRECOMPUTED_INDEX_COLUMNS)
+    lowest = min(cells.select(pl.col(col).list.min().min()).item() for col in CELL_INDEX_COLUMNS)
+    highest = max(cells.select(pl.col(col).list.max().max()).item() for col in CELL_INDEX_COLUMNS)
     if lowest < 0:
         msg = f"Precomputed cells contain negative indices (min={lowest})"
         raise PrecomputedCellsError(msg)
@@ -337,20 +349,6 @@ def verify_cell(a_sa: tuple[Tensor, Tensor], b_sb: tuple[Tensor, Tensor], x_sx: 
 
 class InvalidLevelsError(ValueError):
     """Levels are not well formatted."""
-
-
-def format_score_levels(levels: Sequence[tuple[str, ...] | str]) -> list[tuple[str, ...]]:
-    """Put all the levels in tuples."""
-    formatted: list[tuple[str, ...]] = []
-    for level in levels:
-        if isinstance(level, str):
-            formatted.append((level,))
-        elif isinstance(level, tuple) and all(isinstance(x, str) for x in level):
-            formatted.append(level)
-        else:
-            msg = "'levels' should be list[tuple[str, ...] | str]"
-            raise InvalidLevelsError(msg)
-    return formatted
 
 
 def verify_score_levels(columns: list[str], levels: list[tuple[str, ...]]) -> None:

@@ -14,7 +14,7 @@ from fastabx.distance import Distance, DistanceName, distance_function
 from fastabx.engine import GroupReducer, score_groups
 from fastabx.task import Task
 from fastabx.utils import display_name, hide_progress
-from fastabx.verify import format_score_levels, verify_score_levels
+from fastabx.verify import CELL_INDEX_COLUMNS, InvalidLevelsError, verify_score_levels
 
 __all__ = ["CollapseError", "EmptyScoreError", "Score"]
 
@@ -56,10 +56,24 @@ class EmptyScoreError(Exception):
         )
 
 
+def format_score_levels(levels: Sequence[tuple[str, ...] | str]) -> list[tuple[str, ...]]:
+    """Put all the levels in tuples."""
+    formatted: list[tuple[str, ...]] = []
+    for level in levels:
+        if isinstance(level, str):
+            formatted.append((level,))
+        elif isinstance(level, tuple) and all(isinstance(x, str) for x in level):
+            formatted.append(level)
+        else:
+            msg = "'levels' should be list[tuple[str, ...] | str]"
+            raise InvalidLevelsError(msg)
+    return formatted
+
+
 def score_details(cells: pl.DataFrame, *, levels: Sequence[tuple[str, ...] | str] | None) -> pl.DataFrame:
     """Collapse the scored cells and return the final scores and sizes for each (A, B) pairs."""
     if levels is None:
-        conditions = [c for c in cells.columns if c not in {"index_a", "index_b", "index_x", "score", "size"}]
+        conditions = [c for c in cells.columns if c not in {*CELL_INDEX_COLUMNS, "score", "size"}]
         if len(conditions) != 2:
             raise CollapseError(are_set=False, conditions=conditions)
         levels = []

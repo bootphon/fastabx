@@ -25,6 +25,9 @@ Releases up to and including 0.8.0 predate this file and are documented at
   to 1.7 s within speaker and from 27 s to 8.5 s across speakers on an A40, and is about 7 to 8 times faster on CPU. A
   custom distance is also about 3 times faster on GPU, across speakers on the triphones of the same dataset. As above, a
   score may change slightly on GPU in the cells where two distances are equal up to rounding.
+- `len`, `header` and `description` are now reserved label names: using one as an ON, BY or ACROSS condition raises
+  `LabelReservedNameError`. Before, `len` could fail with an unrelated error, and the other two were missing from the
+  results.
 - Sequences that all have the same length are read without computing a padding mask.
 - The angular distance normalizes the frames it compares, instead of the whole dataset in place. Scoring no longer
   modifies the dataset: it can be scored with several distances in any order, and pooled afterwards. `abx_on_cell` is

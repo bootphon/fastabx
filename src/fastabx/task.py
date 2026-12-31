@@ -8,6 +8,7 @@ from fastabx.cell import Cell, cell_description, cell_header, cell_indices_on_by
 from fastabx.dataset import Dataset
 from fastabx.subsample import Subsampler, subsample_cell_indices
 from fastabx.verify import (
+    CELL_COLUMNS,
     InputTypeError,
     verify_conditions_exist,
     verify_dataset_labels,
@@ -17,8 +18,6 @@ from fastabx.verify import (
 )
 
 __all__ = ["Task"]
-
-CELL_COLUMNS = ["header", "description", "index_a", "index_b", "index_x"]
 
 
 def task_cells(
@@ -143,10 +142,10 @@ class Task:
         if index < 0 or index >= num_cells:
             msg = f"Cell index {i} out of range for a task with {num_cells} cells"
             raise IndexError(msg)
-        return self._cell(*self.cells[CELL_COLUMNS].row(index))
+        return self._cell(*self.cells.select(CELL_COLUMNS).row(index))
 
     def __iter__(self) -> Generator[Cell, None, None]:
-        for row in self.cells[CELL_COLUMNS].iter_rows():
+        for row in self.cells.select(CELL_COLUMNS).iter_rows():
             yield self._cell(*row)
 
     def _cell(self, header: str, description: str, *indices: list[int]) -> Cell:
