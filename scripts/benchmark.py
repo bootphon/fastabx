@@ -24,7 +24,16 @@ import numpy as np
 import polars as pl
 import torch
 
-from fastabx import Dataset, InMemoryAccessor, Score, Subsampler, Task, constraints_all_different, pool_dataset
+from fastabx import (
+    Constraints,
+    Dataset,
+    InMemoryAccessor,
+    Score,
+    Subsampler,
+    Task,
+    constraints_all_different,
+    pool_dataset,
+)
 
 SEED = 0
 
@@ -69,15 +78,21 @@ def items(dataset: Dataset) -> InMemoryAccessor:
     return cast("InMemoryAccessor", dataset.accessor)
 
 
-def score(dataset: Dataset, **task_kwargs: object) -> Callable[[], float]:
+def score(
+    dataset: Dataset,
+    *,
+    on: str,
+    by: list[str] | None = None,
+    across: list[str] | None = None,
+    subsampler: Subsampler | None = None,
+    constraints: Constraints | None = None,
+    levels: list[tuple[str, ...] | str] | None = None,
+) -> Callable[[], float]:
     """Return a closure scoring a task on ``dataset`` with the angular distance."""
-    subsampler = task_kwargs.pop("subsampler", None)
-    constraints = task_kwargs.pop("constraints", None)
-    levels = task_kwargs.pop("levels", None)
 
     def run() -> float:
-        task = Task(dataset, subsampler=subsampler, **task_kwargs)  # ty: ignore[invalid-argument-type]
-        result = Score(task, "angular", constraints=constraints, progress=False)  # ty: ignore[invalid-argument-type]
+        task = Task(dataset, on=on, by=by, across=across, subsampler=subsampler)
+        result = Score(task, "angular", constraints=constraints, progress=False)
         return result.collapse(levels=levels) if levels else result.collapse(weighted=True)
 
     return run

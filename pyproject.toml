@@ -144,5 +144,8 @@ exclude = [
   "**/*.ipynb",
 ]
 
+[tool.ty.project-manager]
+script = "uv"
+
 [tool.typos.default.extend-words]
 IY = "IY"

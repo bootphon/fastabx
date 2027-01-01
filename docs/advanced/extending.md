@@ -120,7 +120,8 @@ task = Task(dataset, on="#phone", subsampler=SizePerLabel(dataset.labels["speake
 
 A few rules to respect:
 
-- **Keep all the columns**, and keep the numbers in `group` unique.
+- **Keep all the columns**, and keep the numbers in `group` unique. Duplicates make polars fail with
+  `join keys did not fulfill m:1 validation`.
 - **Leave enough datapoints.** Each group used by a cell needs at least one. Without ACROSS conditions, A needs at least
   two, since a token is never compared with itself.
 - **Without ACROSS conditions, A and X are the same group.** They have to remain the same: if you change
