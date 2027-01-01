@@ -1,16 +1,15 @@
-"""How the distances of the groups are obtained: read the features, and compare them in one of three ways."""
+"""How the distances of the groups are obtained: compare their sequences in one of three ways."""
 
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from itertools import chain
-from typing import Protocol, Self
 
 import numpy as np
 import polars as pl
 import torch
 from torch import Tensor
 
-from fastabx.accessor import Accessor, ArrayLike, Batch
+from fastabx.accessor import Accessor, Batch
 from fastabx.alignment import Alignment
 from fastabx.constraints import ConstraintMask, Constraints
 from fastabx.distance import (
@@ -18,137 +17,31 @@ from fastabx.distance import (
     angular_distance,
     angular_paired_from_norms,
     distance_matrix,
-    frame_norms,
     paired_distance_function,
-    unit_angular_distance,
-    unit_frames,
 )
 from fastabx.engine.count import (
     CellCounts,
     GroupDistances,
     GroupMask,
-    Pairs,
     constraint_mask,
     count_small_groups,
-    flatten,
 )
+from fastabx.engine.pairs import Pairs, flatten
 from fastabx.engine.plan import (
     GROUP_COLUMNS,
     chunk_shape,
     fits_in_gather,
     launch_cost,
-    length_blocks,
     matrix_blocks,
     pair_blocks,
     share_groups,
     split_groups,
 )
+from fastabx.engine.read import InverseNorms, reader
 from fastabx.limits import Limits, Strategy
 from fastabx.task import Task
 
 __all__ = []
-
-
-class Reader(Protocol):
-    """What the scoring engine needs to read features. Every :py:class:`.Accessor` is one."""
-
-    @property
-    def device(self) -> torch.device:
-        """Device of the features."""
-        ...
-
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
-        """See :py:meth:`.Accessor.lengths`."""
-        ...
-
-    def batched(self, indices: ArrayLike) -> Batch:
-        """See :py:meth:`.Accessor.batched`."""
-        ...
-
-
-@dataclass(frozen=True, slots=True)
-class UnitFrames:
-    """Read the features of an accessor with their frames normalized, once per read. The accessor is left unchanged."""
-
-    accessor: Accessor
-
-    @property
-    def device(self) -> torch.device:
-        """Device of the features."""
-        return self.accessor.device
-
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
-        """Return the number of frames of each datapoint."""
-        return self.accessor.lengths(indices)
-
-    def batched(self, indices: ArrayLike) -> Batch:
-        """Gather the given datapoints, and normalize their frames."""
-        batch = self.accessor.batched(indices)
-        return Batch(unit_frames(batch.data), batch.sizes)
-
-
-def reader(accessor: Accessor, distance: Distance) -> tuple[Reader, Distance]:
-    """Return how to read features to compare many sequences to many others, and the distance between what is read.
-
-    Frames are then normalized once per read, and not once per comparison.
-    """
-    if distance is angular_distance:
-        return UnitFrames(accessor), unit_angular_distance
-    return accessor, distance
-
-
-@dataclass(frozen=True, slots=True)
-class InverseNorms:
-    """The inverse of the norm of each frame of some datapoints, computed once for all the pairs they belong to.
-
-    Lists of pairs read the same frames many times. Normalizing them each time would take longer than
-    comparing them.
-
-    :param values: The inverse norms, one datapoint after the other: 0 for a null frame, and in a last additional value
-        for the padding.
-    :param starts: Where each datapoint starts in ``values``, by datapoint index.
-    :param lengths: The number of frames of each datapoint, by datapoint index.
-    :param has_null: Whether there are null frames.
-    """
-
-    values: Tensor
-    starts: Tensor
-    lengths: Tensor
-    has_null: bool
-
-    @classmethod
-    def read(cls, accessor: Accessor, items: np.ndarray) -> Self | None:
-        """Read the given datapoints once. Return ``None`` if they must be normalized before they are compared.
-
-        :param accessor: The dataset's :py:class:`.Accessor`.
-        :param items: The datapoint indices, without duplicates.
-        """
-        lengths = accessor.lengths(items.tolist())
-        order = lengths.argsort(kind="stable")
-        items, lengths = items[order], lengths[order]
-        values, has_null = [], False
-        for start, stop in length_blocks(lengths, Strategy.length_ratios[0]):
-            batch = accessor.batched(items[start:stop])
-            found = frame_norms(batch.data)
-            if found is None:
-                return None
-            norms, null = found
-            in_item = torch.arange(norms.size(1), device=norms.device) < batch.sizes.unsqueeze(1)
-            inverse = norms.reciprocal_()
-            if null is not None:
-                inverse.masked_fill_(null, 0)
-                has_null = has_null or bool((null & in_item).any())
-            values.append(inverse[in_item])
-        by_item = np.zeros((2, int(items.max()) + 1), dtype=np.int64)
-        by_item[:, items] = lengths.cumsum() - lengths, lengths
-        starts, all_lengths = torch.from_numpy(by_item).to(accessor.device)
-        return cls(torch.cat([*values, values[0].new_zeros(1)]), starts, all_lengths, has_null)
-
-    def padded(self, items: Tensor, length: int) -> Tensor:
-        """Return the ``(len(items), length)`` inverse norms of some datapoints, padded with 0."""
-        frames = torch.arange(length, device=items.device)
-        padding = frames >= self.lengths[items].unsqueeze(1)
-        return self.values[(self.starts[items].unsqueeze(1) + frames).masked_fill_(padding, -1)]
 
 
 def grouped_distances(
@@ -206,7 +99,7 @@ def grouped_distances(
 
 
 def distances_between(
-    accessor: Reader, x: np.ndarray, targets: np.ndarray, distance: Distance, *, alignment: Alignment
+    accessor: Accessor, x: np.ndarray, targets: np.ndarray, distance: Distance, *, alignment: Alignment
 ) -> Tensor:
     """Distance matrix between two sets of datapoints, read and compared by blocks of similar lengths.
 
@@ -220,7 +113,7 @@ def distances_between(
     if not len(x) or not len(targets):
         msg = "There is nothing to compare"
         raise ValueError(msg)
-    x_lengths, target_lengths = accessor.lengths(x.tolist()), accessor.lengths(targets.tolist())
+    x_lengths, target_lengths = accessor.lengths(x), accessor.lengths(targets)
     x_order, target_order = x_lengths.argsort(kind="stable"), target_lengths.argsort(kind="stable")
     x_blocks, target_blocks = matrix_blocks(
         x_lengths[x_order], target_lengths[target_order], launch_cost(accessor.device)

@@ -13,7 +13,7 @@ __all__ = ["Cell"]
 INDEX_COLUMNS = cs.by_name(*CELL_INDEX_COLUMNS, require_all=False)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Cell:
     """Individual cell of the ABX task.
 

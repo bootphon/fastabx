@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import polars as pl
 import pytest
 import torch
@@ -363,7 +364,7 @@ def test_identical_distance_rejects_several_dimensions(device: torch.device) -> 
 
 @pytest.mark.usefixtures("engine")
 def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) -> None:
-    """A custom accessor only has to implement ``lengths`` and ``batched``, called with what they document."""
+    """A custom accessor only has to implement what is in the protocol."""
     inner = sequence_dataset("euclidean", device).accessor
 
     class MinimalAccessor:
@@ -374,16 +375,15 @@ def test_scoring_only_reads_through_the_accessor_protocol(device: torch.device) 
         def __len__(self) -> int:
             return len(self.inner)
 
-        def lengths(self, indices: list[int]) -> np.ndarray:
-            assert isinstance(indices, list)
+        def lengths(self, indices: npt.ArrayLike) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
             return self.inner.lengths(indices)
 
-        def batched(self, indices: object) -> Batch:
-            return self.inner.batched(np.asarray(indices))
+        def batched(self, indices: npt.ArrayLike) -> Batch:
+            return self.inner.batched(indices)
 
     dataset = sequence_dataset("euclidean", device)
     expected = score_task(Task(dataset, on="phone"), distance_function("euclidean"), alignment=dtw_batch)
-    custom = Dataset(dataset.labels, MinimalAccessor())  # ty: ignore[invalid-argument-type]
+    custom = Dataset(dataset.labels, MinimalAccessor())
     assert score_task(Task(custom, on="phone"), distance_function("euclidean"), alignment=dtw_batch) == expected
 
 

@@ -109,7 +109,7 @@ def score_task(
 
 
 class Score:
-    """Compute the score of a :py:class:`.Task` using a given distance specified by ``distance_name``.
+    """Compute the score of a :py:class:`.Task` using a given ``distance``.
 
     All the scores reported by this class are ABX error rates (1 - discriminability).
     Lower is better, and chance level is 0.5.
@@ -120,7 +120,7 @@ class Score:
     and ``collapse``/``details`` afterwards are cheap.
 
     :param task: The :py:class:`.Task` to score.
-    :param distance_name: The distance to use, either the name of a built-in one ("euclidean", "cosine",
+    :param distance: The distance to use, either the name of a built-in one ("euclidean", "cosine",
         "angular", "kl_symmetric", "identical") or a custom :py:class:`.Distance` callable.
     :param alignment: How to reduce the frame-level cost lattice to one distance per pair of sequences,
         either the name of a built-in alignment ("dtw") or a custom :py:class:`.Alignment`.
@@ -132,17 +132,21 @@ class Score:
     def __init__(
         self,
         task: Task,
-        distance_name: DistanceName | Distance,
+        distance: DistanceName | Distance,
         *,
         alignment: AlignmentName | Alignment = "dtw",
         constraints: Constraints | None = None,
         progress: bool = True,
     ) -> None:
-        self.distance_name = distance_name
+        self.distance = distance
         self.alignment = alignment
-        distance = distance_function(distance_name)
-        align = alignment_function(alignment)
-        scores, sizes = score_task(task, distance, alignment=align, constraints=constraints, progress=progress)
+        scores, sizes = score_task(
+            task,
+            distance_function(distance),
+            alignment=alignment_function(alignment),
+            constraints=constraints,
+            progress=progress,
+        )
         self._cells = task.cells.select(cs.exclude("description", "header")).with_columns(
             score=pl.Series(scores, dtype=pl.Float64), size=pl.Series(sizes, dtype=pl.Int64)
         )
@@ -156,7 +160,7 @@ class Score:
         return self._cells
 
     def __repr__(self) -> str:
-        distance, align = display_name(self.distance_name), display_name(self.alignment)
+        distance, align = display_name(self.distance), display_name(self.alignment)
         return f"Score({len(self.cells)} cells, {distance} distance, {align} alignment)"
 
     def write_csv(self, file: str | Path) -> None:

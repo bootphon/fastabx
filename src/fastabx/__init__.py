@@ -3,7 +3,7 @@
 from fastabx.accessor import Accessor, Batch, InMemoryAccessor
 from fastabx.alignment import Alignment, AlignmentName
 from fastabx.cell import Cell
-from fastabx.constraints import Constraints, NoConstraintsError, constraints_all_different
+from fastabx.constraints import Constraints, InvalidConstraintsError, constraints_all_different
 from fastabx.dataset import Dataset
 from fastabx.distance import (
     Distance,
@@ -70,6 +70,7 @@ __all__ = [
     "InMemoryAccessor",
     "InputTypeError",
     "InvalidCellError",
+    "InvalidConstraintsError",
     "InvalidDatasetError",
     "InvalidEnvironmentVariableError",
     "InvalidFeatureDtypeError",
@@ -83,7 +84,6 @@ __all__ = [
     "MissingLabelError",
     "MissingMaxXAcrossError",
     "NaNDistanceError",
-    "NoConstraintsError",
     "NonContiguousIndicesError",
     "NonFiniteError",
     "PooledDataset",

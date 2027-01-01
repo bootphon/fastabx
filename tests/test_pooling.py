@@ -17,6 +17,7 @@ from fastabx.pooling import (
     pool_dataset,
     pooling_function,
 )
+from tests.conftest import in_memory
 
 
 def test_pooling_function_mean_and_hamming() -> None:
@@ -83,7 +84,7 @@ def test_pooling_returns_pooled_dataset(device: torch.device) -> None:
     assert isinstance(pooled, PooledDataset)
     assert pooled.pooling == "mean"
     # Each item now has time dim 1.
-    for item in pooled.accessor:
+    for item in in_memory(pooled):
         assert item.shape[0] == 1
     assert "mean" in repr(pooled)
 
@@ -99,7 +100,7 @@ def test_pooling_mean_of_constant_sequence(device: torch.device) -> None:
         accessor=InMemoryAccessor(indices, data, device),
     )
     pooled = pool_dataset(dataset, "mean")
-    for item in pooled.accessor:
+    for item in in_memory(pooled):
         torch.testing.assert_close(item.squeeze(0), torch.ones(d, device=device))
 
 
@@ -107,7 +108,7 @@ def test_pooling_is_the_same_after_an_angular_score(tiny_dataset: Dataset) -> No
     before = pool_dataset(tiny_dataset, "mean")
     Score(Task(tiny_dataset, on="phone", by=["speaker"]), "angular")
     after = pool_dataset(tiny_dataset, "mean")
-    assert all(starmap(torch.equal, zip(before.accessor, after.accessor, strict=True)))
+    assert all(starmap(torch.equal, zip(in_memory(before), in_memory(after), strict=True)))
 
 
 @pytest.mark.parametrize("files", [("a", "a", "z"), ("z", "z", "a"), ("z", "a", "z")])
@@ -129,8 +130,8 @@ def test_timestamp_loading_pooling_preserves_label_order(
     assert pooled.labels.equals(dataset.labels)
     for i, file in enumerate(files):
         expected = torch.tensor([[1.0 if file == "a" else 9.0]], device=device)
-        torch.testing.assert_close(pooled.accessor[i], expected)
-        torch.testing.assert_close(list(dataset.accessor)[i], dataset.accessor[i])
+        torch.testing.assert_close(in_memory(pooled)[i], expected)
+        torch.testing.assert_close(list(in_memory(dataset))[i], in_memory(dataset)[i])
 
 
 @pytest.mark.parametrize("pooling", ["mean", "hamming"])
@@ -152,4 +153,4 @@ def test_batched_pooling_matches_pooling_each_item(
     accessor = InMemoryAccessor(indices, torch.cat(items), device)
     pooled = pool_dataset(Dataset(pl.DataFrame({"i": range(20)}), accessor), pooling)
     expected = torch.cat([pooling_function(pooling)(x[None]) for x in items])
-    torch.testing.assert_close(torch.cat(list(pooled.accessor)), expected, atol=4 * torch.finfo(dtype).eps, rtol=0)
+    torch.testing.assert_close(torch.cat(list(in_memory(pooled))), expected, atol=4 * torch.finfo(dtype).eps, rtol=0)

@@ -40,7 +40,7 @@ def pooling_function(name: PoolingName) -> Callable[[torch.Tensor], torch.Tensor
             raise ValueError(msg)
 
 
-@dataclass
+@dataclass(eq=False)
 class PooledDataset(Dataset):
     """Dataset whose items have been pooled into a single frame each. Built by :py:func:`pool_dataset`."""
 
@@ -63,7 +63,7 @@ def pool_dataset(dataset: Dataset, pooling_name: PoolingName) -> PooledDataset:
     pool = pooling_function(pooling_name)
     source = dataset.accessor
     num_items = len(source)
-    lengths = source.lengths(list(range(num_items)))
+    lengths = source.lengths(np.arange(num_items))
     order = np.argsort(lengths, kind="stable")
     same_length = np.split(order, np.flatnonzero(np.diff(lengths[order])) + 1)
     max_rows = Limits.gather_chunk_rows

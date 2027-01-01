@@ -1,11 +1,9 @@
 """Tests for ``fastabx.utils``."""
 
-import json
-
 import pytest
 import torch
 
-from fastabx.utils import display_name, print_fastabx_output, resolve_device, with_librilight_bug
+from fastabx.utils import display_name, resolve_device, with_librilight_bug
 
 
 def test_with_librilight_bug_default_false(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -27,19 +25,6 @@ def test_hide_progress_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TQDM_DISABLE", "1")
     assert hide_progress(progress=True) is True
     assert hide_progress(progress=False) is True
-
-
-def test_print_fastabx_output_default_format(capsys: pytest.CaptureFixture[str]) -> None:
-    print_fastabx_output(0.1234, item="foo")
-    out = capsys.readouterr().out
-    assert "ABX error rate" in out
-    assert "12.340%" in out
-
-
-def test_print_fastabx_output_json(capsys: pytest.CaptureFixture[str]) -> None:
-    print_fastabx_output(0.5, "json", item="x", count=3)
-    payload = json.loads(capsys.readouterr().out)
-    assert payload == {"item": "x", "count": 3, "score": 0.5}
 
 
 def test_display_name_of_str_and_callables() -> None:

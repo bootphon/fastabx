@@ -10,7 +10,7 @@ import torch
 
 from fastabx.limits import Limits
 
-__all__ = ["Constraints", "NoConstraintsError", "constraints_all_different"]
+__all__ = ["Constraints", "InvalidConstraintsError", "constraints_all_different"]
 
 type Constraints = Iterable[pl.Expr]
 
@@ -28,7 +28,7 @@ def constraints_all_different(*columns: str) -> Constraints:
     ]
 
 
-class NoConstraintsError(ValueError):
+class InvalidConstraintsError(ValueError):
     """Invalid constraints."""
 
     def __init__(self, msg: str | None = None) -> None:
@@ -46,11 +46,11 @@ def constrained_columns(constraints: list[pl.Expr], columns: list[str]) -> set[s
                 f"Constraint column {name!r} has no '_a', '_b' or '_x' suffix: constraints must say to which of "
                 f"A, B or X each label belongs, e.g. pl.col('{name}_a') != pl.col('{name}_x')."
             )
-            raise NoConstraintsError(msg)
+            raise InvalidConstraintsError(msg)
         retrieved.add(name[:-2])
     if unknown := sorted(retrieved - set(columns)):
         msg = f"Constraints reference label(s) {unknown}, which are not columns of `Dataset.labels`."
-        raise NoConstraintsError(msg)
+        raise InvalidConstraintsError(msg)
     return retrieved
 
 
@@ -78,7 +78,7 @@ class ConstraintMask:
         constraints = list(constraints)
         columns = sorted(constrained_columns(constraints, labels.columns))
         if not columns:
-            raise NoConstraintsError
+            raise InvalidConstraintsError
         self.columns = columns
         self.expr = functools.reduce(operator.and_, constraints).fill_null(value=False)
         self.is_symmetric = is_symmetric

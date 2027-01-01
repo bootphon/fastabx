@@ -234,7 +234,7 @@ def distance_matrix(
 
 def abx_on_cell(
     cell: Cell,
-    distance_name: DistanceName | Distance = "angular",
+    distance: DistanceName | Distance = "angular",
     *,
     alignment: AlignmentName | Alignment = "dtw",
 ) -> torch.Tensor:
@@ -243,19 +243,19 @@ def abx_on_cell(
     Returns the ABX error rate (1 - discriminability) of the cell, as a scalar tensor.
 
     :param cell: The cell to compute the ABX on.
-    :param distance_name: The distance to use, either the name of a built-in one ("euclidean", "cosine",
+    :param distance: The distance to use, either the name of a built-in one ("euclidean", "cosine",
         "angular", "kl_symmetric", "identical") or a custom :py:class:`.Distance` callable.
         Defaults to "angular". With "kl_symmetric", the features must be probability distributions.
     :param alignment: How to align sequences that span several frames, either the name of a built-in alignment
         ("dtw") or a custom :py:class:`.Alignment`, as in :py:class:`.Score`. Defaults to "dtw". Never called on the
         distance matrices whose lattice is ``1x1``.
     """
-    distance = distance_function(distance_name)
+    frame_distance = distance_function(distance)
     align = alignment_function(alignment)
     symmetric = cell.is_symmetric
     x, a, b = cell.x, cell.a, cell.b
-    dxa = distance_matrix(x.data, x.sizes, a.data, a.sizes, distance, alignment=align, symmetric=symmetric)
-    dxb = distance_matrix(x.data, x.sizes, b.data, b.sizes, distance, alignment=align, symmetric=False)
+    dxa = distance_matrix(x.data, x.sizes, a.data, a.sizes, frame_distance, alignment=align, symmetric=symmetric)
+    dxb = distance_matrix(x.data, x.sizes, b.data, b.sizes, frame_distance, alignment=align, symmetric=False)
     verify_no_nan_distance(dxa, dxb)
     if symmetric:
         dxa.fill_diagonal_(float("inf"))

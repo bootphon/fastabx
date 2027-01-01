@@ -177,7 +177,7 @@ def group_lengths(accessor: Accessor, groups: pl.DataFrame) -> tuple[np.ndarray,
     flat = {name: groups[name].explode(empty_as_null=False) for name in ("index_x", "targets")}
     items = pl.concat(flat.values()).unique().sort().to_numpy()
     lengths = np.zeros(int(items[-1]) + 1, dtype=np.int64)
-    lengths[items] = accessor.lengths(items.tolist())
+    lengths[items] = accessor.lengths(items)
     longest = np.zeros(len(groups), dtype=np.int64)
     for name, indices in flat.items():
         sizes = groups[name].list.len().to_numpy().astype(np.int64)

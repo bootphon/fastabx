@@ -1,5 +1,6 @@
 """Tests for the command line interface (``fastabx.__main__``)."""
 
+import json
 import subprocess
 import sys
 from decimal import Decimal
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from fastabx.__main__ import build_parser, main
+from fastabx.__main__ import build_parser, main, print_fastabx_output
 
 
 def test_cli_version() -> None:
@@ -293,3 +294,16 @@ def test_main_across_speaker_with_disabled_x_across(
     main()
     out = capsys.readouterr().out
     assert "ABX error rate" in out
+
+
+def test_print_fastabx_output_default_format(capsys: pytest.CaptureFixture[str]) -> None:
+    print_fastabx_output(0.1234, item="foo")
+    out = capsys.readouterr().out
+    assert "ABX error rate" in out
+    assert "12.340%" in out
+
+
+def test_print_fastabx_output_json(capsys: pytest.CaptureFixture[str]) -> None:
+    print_fastabx_output(0.5, "json", item="x", count=3)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload == {"item": "x", "count": 3, "score": 0.5}

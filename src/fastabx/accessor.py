@@ -16,7 +16,7 @@ __all__ = ["Accessor", "Batch", "InMemoryAccessor"]
 type ArrayLike = npt.ArrayLike  # Better rendering in docs
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Batch:
     """Batch of padded data."""
 
@@ -32,27 +32,22 @@ class Accessor(Protocol):
 
     :py:class:`.InMemoryAccessor` is the only implementation shipped by fastabx, and everything it needs
     fits in memory. Anything satisfying this protocol works in its place: a memory-mapped store, a lazy
-    reader, an accessor keeping its data on a device of its own. The pipeline only ever reads through
+    reader, an accessor keeping its data on a device of its own. The features are only read through
     :py:meth:`lengths` and :py:meth:`batched`, so those two are the ones that must be fast.
 
     Indices are the row numbers of ``Dataset.labels``: item ``i`` of the accessor describes row ``i``.
     """
 
-    device: torch.device
+    @property
+    def device(self) -> torch.device:
+        """Device of the features. A plain attribute is enough to implement it."""
+        ...
 
     def __len__(self) -> int:
         """Return the number of datapoints."""
         ...
 
-    def __getitem__(self, i: int) -> torch.Tensor:
-        """Return the features of the datapoint ``i``, of shape ``(length, dim)``."""
-        ...
-
-    def __iter__(self) -> Iterator[torch.Tensor]:
-        """Iterate over the features of every datapoint, in index order."""
-        ...
-
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+    def lengths(self, indices: ArrayLike) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
         """Return the number of frames of each given datapoint, without reading the features themselves.
 
         :param indices: The indices of the datapoints.
@@ -109,9 +104,9 @@ class InMemoryAccessor:
         for i in range(len(self)):
             yield self[i]
 
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+    def lengths(self, indices: ArrayLike) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
         """Get the lengths of the data from a list of indices."""
-        return self._lengths_np[indices]
+        return self._lengths_np[np.asarray(indices, dtype=np.int64)]
 
     def batched(self, indices: ArrayLike) -> Batch:
         """Get the padded data and the original sizes of the data from a list of indices."""

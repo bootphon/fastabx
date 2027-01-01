@@ -101,6 +101,15 @@ def test_zerospeech_abx_validates_subsampler_before_loading(tmp_path: Path) -> N
         zerospeech_abx(item, empty, max_size_group=1, max_x_across=None, distance="euclidean")
 
 
+def test_zerospeech_abx_validates_distance_before_loading(tmp_path: Path) -> None:
+    """Same thing for the name of the distance."""
+    item, _ = _build_tiny_corpus(tmp_path)
+    empty = tmp_path / "no-features"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="Unknown distance: 'cosin'"):
+        zerospeech_abx(item, empty, max_size_group=None, distance="cosin")  # ty: ignore[invalid-argument-type]
+
+
 def test_zerospeech_abx_progress_can_be_disabled(tmp_path: Path) -> None:
     item, feats = _build_tiny_corpus(tmp_path)
     score = zerospeech_abx(item, feats, max_size_group=None, max_x_across=None, distance="euclidean", progress=False)

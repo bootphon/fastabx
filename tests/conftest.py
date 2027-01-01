@@ -44,14 +44,19 @@ def device(request: pytest.FixtureRequest) -> Iterator[torch.device]:
         yield current
 
 
-def accessor_data(dataset: Dataset) -> torch.Tensor:
-    """Concrete feature tensor of a dataset, for the tests that check the in-memory layout.
+def in_memory(dataset: Dataset) -> InMemoryAccessor:
+    """Accessor of a dataset, for the tests that read single items or check the in-memory layout.
 
-    ``Dataset.accessor`` is typed as the ``Accessor`` protocol, which has no ``data``: this narrows it back
-    to the implementation the constructors actually build.
+    ``Dataset.accessor`` is typed as the ``Accessor`` protocol, which only has what the pipeline needs: this narrows
+    it back to the implementation the constructors actually build.
     """
     assert isinstance(dataset.accessor, InMemoryAccessor)
-    return dataset.accessor.data
+    return dataset.accessor
+
+
+def accessor_data(dataset: Dataset) -> torch.Tensor:
+    """Concrete feature tensor of a dataset."""
+    return in_memory(dataset).data
 
 
 @pytest.fixture

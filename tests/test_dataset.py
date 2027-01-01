@@ -10,13 +10,13 @@ import polars as pl
 import pytest
 import torch
 
-from fastabx import Dataset, PooledDataset
+from fastabx import Dataset, PooledDataset, Task, pool_dataset
 from fastabx.accessor import Batch, InMemoryAccessor
 from fastabx.loading import (
     InvalidItemFileError,
     NonFiniteError,
 )
-from tests.conftest import accessor_data
+from tests.conftest import accessor_data, in_memory
 
 
 def test_batch_repr() -> None:
@@ -189,7 +189,7 @@ def test_from_item_with_every_onset_at_zero(tmp_path: Path) -> None:
     item.write_text("#file onset offset phone\nf1 0 0.1 a\nf2 0 0.12 b\n")
     ds = Dataset.from_item(item, features, 50, device="cpu", progress=False)
     assert ds.labels["onset"].to_list() == [Decimal(0), Decimal(0)]
-    assert [len(x) for x in ds.accessor] == [5, 6]
+    assert [len(x) for x in in_memory(ds)] == [5, 6]
 
 
 def test_default_loaders_map_onto_cpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -321,3 +321,17 @@ def test_constructors_return_the_subclass_they_are_called_on() -> None:
     # PooledDataset has a required `pooling` field, so it cannot be built from raw features by mistake.
     with pytest.raises(TypeError, match="pooling"):
         PooledDataset.from_numpy(np.zeros((2, 1), dtype=np.float32), {"phone": ["a", "b"]}, device="cpu")
+
+
+def test_datasets_batches_and_cells_are_compared_by_identity(seq_dataset: Dataset) -> None:
+    """Comparing their tensors or labels field by field would raise an error."""
+    task = Task(seq_dataset, on="phone")
+    for first, second in (
+        (seq_dataset, Dataset(seq_dataset.labels, seq_dataset.accessor)),
+        (seq_dataset.accessor.batched([0, 1]), seq_dataset.accessor.batched([0, 1])),
+        (task[0], task[0]),
+        (pool_dataset(seq_dataset, "mean"), pool_dataset(seq_dataset, "mean")),
+    ):
+        assert first == first  # ruff: ignore[comparison-with-itself]
+        assert first != second
+        assert len({first, second}) == 2

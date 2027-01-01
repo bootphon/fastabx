@@ -95,6 +95,36 @@ def read_labels(item: str | Path, columns: ItemColumns) -> pl.DataFrame:
     return df.with_columns(parse_times(df[columns.onset]), parse_times(df[columns.offset]))
 
 
+def read_csv_labels_as_strings(
+    source: str | Path, separator: str, feature_columns: str | Collection[str]
+) -> pl.DataFrame:
+    """Read a CSV file of labels and features, with every label column read as a string.
+
+    Only the feature columns have their types inferred: as in :py:func:`read_labels`, inferring the types of the
+    labels would merge distinct labels such as speakers ``01`` and ``1``.
+    """
+    features = {feature_columns} if isinstance(feature_columns, str) else set(feature_columns)
+    columns = pl.scan_csv(source, separator=separator).collect_schema().names()
+    labels = {name: pl.String for name in columns if name not in features}
+    return pl.read_csv(source, separator=separator, schema_overrides=labels)
+
+
+def read_units(units: str | Path, audio_key: str, units_key: str) -> dict[str, pl.Series]:
+    """Return the units of each audio file of a JSONL file, by base name: without directories nor extension."""
+    df = (
+        pl.scan_ndjson(units)
+        .with_columns(pl.col(audio_key).str.replace(r"^.*[/\\]", "").str.replace(r"\.[^.]+$", ""))
+        .collect()
+    )
+    if duplicated := sorted(df.filter(pl.col(audio_key).is_duplicated())[audio_key].unique()):
+        msg = (
+            f"Units contain duplicate audio identifiers after removing directories and extensions: "
+            f"{duplicated[:10]}{' ...' if len(duplicated) > 10 else ''}. Units are matched on base names only."
+        )
+        raise InvalidItemFileError(msg)
+    return dict(zip(df[audio_key], df[units_key], strict=True))
+
+
 class FrequencyTypeError(TypeError):
     """If frequency is of a type that can lead to floating-point unexpected behavior."""
 

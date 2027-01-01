@@ -8,7 +8,7 @@ import pytest
 
 from fastabx import Dataset, Score, Task
 from fastabx.constraints import (
-    NoConstraintsError,
+    InvalidConstraintsError,
     apply_constraints,
     constraints_all_different,
 )
@@ -135,7 +135,7 @@ def test_apply_constraints_no_matching_columns_raises() -> None:
     labels = {"phone": ["a", "b", "c"] * 2, "speaker": ["s1", "s1", "s1", "s2", "s2", "s2"]}
     dataset = Dataset.from_numpy(features, labels)
     task = Task(dataset, on="phone", across=["speaker"])
-    with pytest.raises(NoConstraintsError):
+    with pytest.raises(InvalidConstraintsError):
         apply_constraints(task.cells, dataset.labels, constraints_all_different("not_a_column"), is_symmetric=False)
 
 
@@ -354,13 +354,13 @@ def test_constraint_on_label_ending_like_a_suffix() -> None:
 
 def test_constraint_without_suffix_raises() -> None:
     dataset = _mic_dataset("mic", [0, 1, 2] * 4)
-    with pytest.raises(NoConstraintsError, match="'mic' has no '_a', '_b' or '_x' suffix"):
+    with pytest.raises(InvalidConstraintsError, match="'mic' has no '_a', '_b' or '_x' suffix"):
         Score(Task(dataset, on="phone"), "euclidean", progress=False, constraints=[pl.col("mic") != pl.col("mic_x")])
 
 
 def test_constraint_on_unknown_label_names_it() -> None:
     dataset = _mic_dataset("mic", [0, 1, 2] * 4)
-    with pytest.raises(NoConstraintsError, match="'room'"):
+    with pytest.raises(InvalidConstraintsError, match="'room'"):
         Score(Task(dataset, on="phone"), "euclidean", progress=False, constraints=constraints_all_different("room"))
 
 
@@ -386,7 +386,7 @@ def test_constraint_evaluating_to_null_invalidates_the_triplet() -> None:
 
 def test_empty_constraints_raise() -> None:
     dataset = _mic_dataset("mic", [0, 1, 2] * 4)
-    with pytest.raises(NoConstraintsError, match="No valid column"):
+    with pytest.raises(InvalidConstraintsError, match="No valid column"):
         Score(Task(dataset, on="phone"), "euclidean", progress=False, constraints=[])
 
 

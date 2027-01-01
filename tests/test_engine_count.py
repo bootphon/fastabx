@@ -78,9 +78,9 @@ def test_group_reducer_finalize_flushes_remainder() -> None:
 
 
 def test_group_reducer_constrained_without_mask_raises() -> None:
-    """A constrained reducer receiving a group with no mask must raise NoConstraintsError."""
-    from fastabx.constraints import NoConstraintsError
+    """A constrained reducer receiving a group with no mask must raise InvalidConstraintsError."""
+    from fastabx.constraints import InvalidConstraintsError
 
     reducer = GroupReducer(num_cells=1, is_symmetric=False, constrained=True)
-    with pytest.raises(NoConstraintsError):
+    with pytest.raises(InvalidConstraintsError):
         reducer.add(GroupDistances(torch.zeros(2, 3), rows=[2, 1], positions=[0]))

@@ -133,7 +133,7 @@ describes what fastabx expects from that file.
 :   `levels` is not a list of strings or tuples of strings, repeats a column, or names a column that is not
     in the scored cells.
 
-[`NoConstraintsError`][fastabx.NoConstraintsError]
+[`InvalidConstraintsError`][fastabx.InvalidConstraintsError]
 :   The [`Constraints`][fastabx.Constraints] expressions do not reference any column of `Dataset.labels`, reference
     a label that does not exist, or use a column without its suffix. Every column in a constraint takes exactly one
     `_a`, `_b` or `_x` suffix: a constraint on the `speaker` label is written with `speaker_a`,

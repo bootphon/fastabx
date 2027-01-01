@@ -109,6 +109,7 @@ protocol can take its place, for example a memory-mapped store, a lazy reader, o
 on demand:
 
 ```python
+import numpy as np
 import torch
 
 from fastabx import Batch, Dataset
@@ -118,18 +119,17 @@ class MyAccessor:
     device: torch.device
 
     def __len__(self) -> int: ...
-    def __getitem__(self, i: int) -> torch.Tensor: ...
-    def __iter__(self): ...
-    def lengths(self, indices: list[int]): ...
+    def lengths(self, indices) -> np.ndarray: ...
     def batched(self, indices) -> Batch: ...
 
 
 dataset = Dataset(labels=labels, accessor=MyAccessor(...))
 ```
 
-The scoring engine only ever reads through `lengths` and `batched`, so those two are the ones that have to
-be fast; `batched` is where a lazy implementation would do its I/O, gathering many indices at once. Indices
-are the row numbers of `Dataset.labels`: item `i` of the accessor describes row `i`.
+Those four members are all that fastabx needs. The features are only read through `lengths` and `batched`, both
+called with an array or a list of indices, so those two are the ones that have to be fast; `batched` is where a
+lazy implementation would do its I/O, gathering many indices at once. Indices are the row numbers of
+`Dataset.labels`: item `i` of the accessor describes row `i`.
 
 An accessor returns its features as they are, whatever the distance: the `"angular"` distance normalizes the frames
 it compares by itself.

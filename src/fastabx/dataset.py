@@ -14,13 +14,14 @@ import torch
 
 from fastabx.accessor import Accessor, ArrayLike, InMemoryAccessor, single_frame_indices
 from fastabx.loading import (
-    InvalidItemFileError,
     ItemColumns,
     NonFiniteError,
     find_all_files,
     load_data_from_item,
     load_data_from_item_with_times,
+    read_csv_labels_as_strings,
     read_labels,
+    read_units,
 )
 from fastabx.utils import resolve_device
 from fastabx.verify import InvalidDatasetError, verify_feature_shape
@@ -36,20 +37,6 @@ def _from_pandas(obj: object) -> pl.DataFrame | None:
     return None
 
 
-def read_csv_labels_as_strings(
-    source: str | Path, separator: str, feature_columns: str | Collection[str]
-) -> pl.DataFrame:
-    """Read a CSV file of labels and features, with every label column read as a string.
-
-    Only the feature columns have their types inferred: as in :py:func:`read_labels`, inferring the types of the
-    labels would merge distinct labels such as speakers ``01`` and ``1``.
-    """
-    features = {feature_columns} if isinstance(feature_columns, str) else set(feature_columns)
-    columns = pl.scan_csv(source, separator=separator).collect_schema().names()
-    labels = {name: pl.String for name in columns if name not in features}
-    return pl.read_csv(source, separator=separator, schema_overrides=labels)
-
-
 def prepare_features(features: torch.Tensor, device: torch.device, dtype: torch.dtype | None) -> torch.Tensor:
     """Validate tabular features before and after an explicit dtype conversion."""
     verify_feature_shape(features)
@@ -61,7 +48,7 @@ def prepare_features(features: torch.Tensor, device: torch.device, dtype: torch.
     return converted
 
 
-@dataclass
+@dataclass(eq=False)
 class Dataset:
     """Simple interface to a dataset.
 
@@ -234,29 +221,12 @@ class Dataset:
         """
         columns = ItemColumns(file_col, onset_col, offset_col)
         labels = read_labels(item, columns)
-        units_df = (
-            pl.scan_ndjson(units)
-            .with_columns(pl.col(audio_key).str.replace(r"^.*[/\\]", "").str.replace(r"\.[^.]+$", ""))
-            .collect()
-        )
-
-        if duplicated := sorted(units_df.filter(pl.col(audio_key).is_duplicated())[audio_key].unique()):
-            msg = (
-                f"Units contain duplicate audio identifiers after removing directories and extensions: "
-                f"{duplicated[:10]}{' ...' if len(duplicated) > 10 else ''}. Units are matched on base names only."
-            )
-            raise InvalidItemFileError(msg)
-
-        def feature_maker(idx: int) -> torch.Tensor:
-            return torch.tensor(units_df[idx, units_key]).unsqueeze(1)
-
-        mapping: dict[str, int] = dict(zip(units_df[audio_key], range(len(units_df)), strict=True))
         resolved = resolve_device(device)
         accessor = load_data_from_item(
-            mapping,
+            read_units(units, audio_key, units_key),
             labels,
             frequency,
-            feature_maker,
+            lambda sequence: torch.tensor(sequence).unsqueeze(1),
             columns,
             resolved,
             dtype=dtype,

@@ -70,8 +70,16 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - The default `feature_maker` and `time_maker` load each file with `torch.load(path, map_location="cpu")`, so
   features saved from a GPU load on a CPU-only machine. They are now `None` in the signatures.
 
+- The `distance_name` argument and attribute of `Score`, and the `distance_name` argument of `abx_on_cell`, are renamed
+  to `distance`: they also accept a callable.
+- `NoConstraintsError` is renamed to `InvalidConstraintsError`: it is also raised for unknown or badly suffixed columns.
+- `Accessor.lengths` is given any array-like of indices, like `Accessor.batched`, instead of a list only.
+- `Dataset`, `Batch` and `Cell` are compared by identity: `==` used to raise an error on their tensors or labels.
+- `zerospeech_abx` rejects an unknown distance before loading the features.
+
 ### Removed
 
+- `__getitem__` and `__iter__` in the `Accessor` protocol, which fastabx never used. `InMemoryAccessor` still has them.
 - `Dataset.normalize_`, and `normalize_` and `is_normalized` in the `Accessor` protocol: an accessor only has to return
   its features.
 - `IncompatibleNormalizationError` and `PoolingNormalizedError`, which can no longer happen.

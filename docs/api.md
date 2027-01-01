@@ -97,11 +97,10 @@ Type alias for `Literal["mean", "hamming"]`.
     options:
       heading_level: 4
       members:
+        - device
         - lengths
         - batched
         - __len__
-        - __getitem__
-        - __iter__
 
 ### Distance
 
@@ -260,7 +259,7 @@ have memory to spare and the cells are small.
         - IdenticalDistanceDimensionError
         - InvalidLevelsError
         - NaNDistanceError
-        - NoConstraintsError
+        - InvalidConstraintsError
 
 ### ZeroSpeech ABX
 

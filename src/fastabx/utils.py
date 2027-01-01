@@ -1,15 +1,10 @@
 """Various utilities."""
 
-import json
 import os
-from collections.abc import Mapping
 
 import torch
 
 __all__ = []
-
-type JSONScalar = str | int | float | bool | None
-type JSONValue = JSONScalar | list[JSONValue] | Mapping[str, JSONValue]
 
 
 def resolve_device(device: str | torch.device | None) -> torch.device:
@@ -34,13 +29,3 @@ def display_name(value: object) -> str:
     if isinstance(value, str):
         return value
     return getattr(value, "__name__", type(value).__name__)
-
-
-def print_fastabx_output(score: float, output: str = "text", **kwargs: JSONValue) -> None:
-    """Help function to format fastabx CLI output."""
-    match output:
-        case "json":
-            formatted = json.dumps(kwargs | {"score": score})
-        case _:
-            formatted = f"ABX error rate: {score:.3%}"
-    print(formatted)
