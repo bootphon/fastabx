@@ -78,9 +78,8 @@ def verify_no_nan_distance(*distances: Tensor) -> None:
         raise NaNDistanceError
 
 
-# Columns of the cells of a task, besides its conditions.
+# Columns that every cells DataFrame has, besides the conditions of the task.
 CELL_INDEX_COLUMNS = ("index_a", "index_b", "index_x")
-CELL_COLUMNS = ("header", "description", *CELL_INDEX_COLUMNS)
 
 NDIM = 3
 MIN_A_LEN = 2  # Minimum length of A in the ABX task.
@@ -268,7 +267,7 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
     matrix diagonal and so requires X and A to be the same set in the same order) and that every
     ``index_a`` holds at least ``MIN_A_LEN`` rows.
     """
-    missing = [c for c in CELL_COLUMNS if c not in cells.columns]
+    missing = [c for c in CELL_INDEX_COLUMNS if c not in cells.columns]
     if missing:
         msg = f"Precomputed cells are missing required columns: {missing}"
         raise PrecomputedCellsError(msg)

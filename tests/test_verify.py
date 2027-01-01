@@ -118,8 +118,6 @@ def test_verify_score_levels_duplicates() -> None:
 def _good_cells() -> pl.DataFrame:
     return pl.DataFrame(
         {
-            "header": ["h"],
-            "description": ["d"],
             "index_a": [[0, 1]],
             "index_b": [[2]],
             "index_x": [[0, 1]],
@@ -132,8 +130,8 @@ def test_verify_precomputed_cells_accepts_well_formed() -> None:
 
 
 def test_verify_precomputed_cells_missing_column() -> None:
-    bad = _good_cells().drop("description")
-    with pytest.raises(PrecomputedCellsError, match="description"):
+    bad = _good_cells().drop("index_b")
+    with pytest.raises(PrecomputedCellsError, match="index_b"):
         verify_precomputed_cells(bad, num_items=3, is_symmetric=True)
 
 
@@ -146,8 +144,6 @@ def test_verify_precomputed_cells_wrong_index_dtype() -> None:
 def test_verify_precomputed_cells_negative_index() -> None:
     bad = pl.DataFrame(
         {
-            "header": ["h"],
-            "description": ["d"],
             "index_a": [[-1, 0]],
             "index_b": [[1]],
             "index_x": [[0]],
@@ -165,8 +161,6 @@ def test_verify_precomputed_cells_out_of_range() -> None:
 def test_verify_precomputed_cells_empty_index_list() -> None:
     bad = pl.DataFrame(
         {
-            "header": ["h"],
-            "description": ["d"],
             "index_a": pl.Series([[]], dtype=pl.List(pl.Int64)),
             "index_b": [[1]],
             "index_x": pl.Series([[]], dtype=pl.List(pl.Int64)),
@@ -188,8 +182,6 @@ def test_verify_precomputed_cells_symmetric_requires_two_a() -> None:
     """A symmetric cell with a single A has no triplet left once the diagonal is dropped."""
     bad = pl.DataFrame(
         {
-            "header": ["h"],
-            "description": ["d"],
             "index_a": [[0]],
             "index_b": [[1, 2]],
             "index_x": [[0]],

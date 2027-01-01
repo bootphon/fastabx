@@ -69,13 +69,16 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - `Task` raises `InputTypeError` when `by` or `across` is a single string instead of a list.
 - The default `feature_maker` and `time_maker` load each file with `torch.load(path, map_location="cpu")`, so
   features saved from a GPU load on a CPU-only machine. They are now `None` in the signatures.
-
 - The `distance_name` argument and attribute of `Score`, and the `distance_name` argument of `abx_on_cell`, are renamed
   to `distance`: they also accept a callable.
 - `NoConstraintsError` is renamed to `InvalidConstraintsError`: it is also raised for unknown or badly suffixed columns.
 - `Accessor.lengths` is given any array-like of indices, like `Accessor.batched`, instead of a list only.
 - `Dataset`, `Batch` and `Cell` are compared by identity: `==` used to raise an error on their tensors or labels.
 - `zerospeech_abx` rejects an unknown distance before loading the features.
+- `Task.from_cells` only requires the `index_a`, `index_b` and `index_x` columns: `header` and `description` are optional.
+- `Task.cells` no longer has the `header` and `description` columns, which took most of its memory: they are built when
+  a `Cell` is read. Cells taken from `Task.cells` and given to `Task.from_cells` get the default ones, unless these
+  columns are added.
 
 ### Removed
 

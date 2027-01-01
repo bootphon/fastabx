@@ -291,9 +291,7 @@ def test_integer_angular_score_rejected() -> None:
 @pytest.mark.parametrize("symmetric", [False, True])
 def test_precomputed_lists_count_positions_including_duplicates(*, symmetric: bool) -> None:
     dataset = Dataset.from_numpy([[0.0], [2.0]], {"phone": ["a", "b"]})
-    cells = pl.DataFrame(
-        {"header": ["h"], "description": ["d"], "index_a": [[0, 0]], "index_b": [[0, 1]], "index_x": [[0, 0]]}
-    )
+    cells = pl.DataFrame({"index_a": [[0, 0]], "index_b": [[0, 1]], "index_x": [[0, 0]]})
     task = Task.from_cells(dataset, cells, is_symmetric=symmetric)
     score = Score(task, "euclidean", progress=False)
     # d(X,A)=0; half the B positions tie at zero, the other half are farther away.

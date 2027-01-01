@@ -8,7 +8,7 @@ from fastabx.cell import Cell, cell_description, cell_header, cell_indices_on_by
 from fastabx.dataset import Dataset
 from fastabx.subsample import Subsampler, subsample_cell_indices
 from fastabx.verify import (
-    CELL_COLUMNS,
+    CELL_INDEX_COLUMNS,
     InputTypeError,
     verify_conditions_exist,
     verify_dataset_labels,
@@ -39,10 +39,7 @@ def task_cells(
         cells = indices.attach()
         if subsampler is not None:  # A subclass may override how the complete cells are subsampled.
             cells = subsampler(cells, with_across=bool(across))
-    return cells.with_columns(
-        description=cell_description(on, by, across),
-        header=cell_header(on, by, across),
-    ).collect()
+    return cells.collect()
 
 
 class Task:
@@ -89,6 +86,8 @@ class Task:
             by=by,
             across=across,
             is_symmetric=not bool(across),
+            header=cell_header(on, by, across),
+            description=cell_description(on, by, across),
             subsampler_description=subsampler.description(with_across=bool(across)) if subsampler is not None else "",
         )
 
@@ -101,6 +100,8 @@ class Task:
         by: list[str],
         across: list[str],
         is_symmetric: bool,
+        header: pl.Expr,
+        description: pl.Expr,
         subsampler_description: str,
     ) -> None:
         self.dataset = dataset
@@ -108,6 +109,8 @@ class Task:
         self.by = by
         self.across = across
         self.is_symmetric = is_symmetric
+        self._header = header
+        self._description = description
         self._subsampler_description = subsampler_description
         self._cells = cells
 
@@ -116,8 +119,11 @@ class Task:
         """Build a Task from a precomputed cells DataFrame.
 
         Use this when you have hardcoded your own triplets and want to skip the
-        standard ``on``/``by``/``across`` construction. The DataFrame must carry the
-        following columns: ``header``, ``description``, ``index_a``, ``index_b``, ``index_x``.
+        standard ``on``/``by``/``across`` construction. The DataFrame must have the columns
+        ``index_a``, ``index_b`` and ``index_x``: lists of row indices into ``dataset.labels``.
+
+        It can also have a ``header`` and a ``description``, two strings that are only used to display each
+        :py:class:`.Cell`. By default, they are the position of the cell and the sizes of A, B and X.
 
         :param dataset: The dataset containing the features and the labels.
         :param cells: The precomputed cells DataFrame.
@@ -125,7 +131,17 @@ class Task:
         """
         verify_precomputed_cells(cells, num_items=len(dataset.accessor), is_symmetric=is_symmetric)
         task = cls.__new__(cls)
-        task._set_parts(dataset, cells, on="", by=[], across=[], is_symmetric=is_symmetric, subsampler_description="")  # ruff: ignore[private-member-access]
+        task._set_parts(  # ruff: ignore[private-member-access]
+            dataset,
+            cells,
+            on="",
+            by=[],
+            across=[],
+            is_symmetric=is_symmetric,
+            header=pl.col("header") if "header" in cells.columns else pl.lit(None),
+            description=pl.col("description") if "description" in cells.columns else pl.lit(None),
+            subsampler_description="",
+        )
         return task
 
     @property
@@ -142,16 +158,33 @@ class Task:
         if index < 0 or index >= num_cells:
             msg = f"Cell index {i} out of range for a task with {num_cells} cells"
             raise IndexError(msg)
-        return self._cell(*self.cells.select(CELL_COLUMNS).row(index))
+        return next(self._gather(self.cells.slice(index, 1), index))
 
     def __iter__(self) -> Generator[Cell, None, None]:
-        for row in self.cells.select(CELL_COLUMNS).iter_rows():
-            yield self._cell(*row)
+        start = 0
+        for cells in self.cells.iter_slices():
+            yield from self._gather(cells, start)
+            start += len(cells)
 
-    def _cell(self, header: str, description: str, *indices: list[int]) -> Cell:
-        """Gather the datapoints of a cell, given its row of ``CELL_COLUMNS``."""
-        a, b, x = (self.dataset.accessor.batched(index) for index in indices)
-        return Cell(a=a, b=b, x=x, header=header, description=description, is_symmetric=self.is_symmetric)
+    def _gather(self, cells: pl.DataFrame, start: int) -> Generator[Cell, None, None]:
+        """Gather the datapoints of consecutive cells, the first one being at position ``start`` in the task.
+
+        The headers and descriptions are built here, and not stored with the cells, because there can be millions of
+        cells and scoring does not use them.
+        """
+        rows = cells.select(*CELL_INDEX_COLUMNS, header=self._header, description=self._description).iter_rows()
+        for i, (index_a, index_b, index_x, header, description) in enumerate(rows, start):
+            a, b, x = (self.dataset.accessor.batched(index) for index in (index_a, index_b, index_x))
+            yield Cell(
+                a=a,
+                b=b,
+                x=x,
+                header=f"cell-{i}" if header is None else header,
+                description=f"{len(index_a)} A, {len(index_b)} B, {len(index_x)} X"
+                if description is None
+                else description,
+                is_symmetric=self.is_symmetric,
+            )
 
     def __repr__(self) -> str:
         return (

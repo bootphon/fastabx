@@ -17,8 +17,6 @@ def test_large_sizes_survive_scoring_collapse_and_csv(
 ) -> None:
     cells = pl.DataFrame(
         {
-            "header": ["h", "h"],
-            "description": ["d", "d"],
             "phone": ["a", "a"],
             "phone_b": ["b", "b"],
             "speaker": ["s1", "s2"],

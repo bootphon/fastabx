@@ -157,7 +157,15 @@ def test_empty_task_yields_nothing() -> None:
     )
     task = Task.__new__(Task)
     task._set_parts(  # ruff: ignore[private-member-access]
-        dataset, cells, on="phone", by=[], across=[], is_symmetric=True, subsampler_description=""
+        dataset,
+        cells,
+        on="phone",
+        by=[],
+        across=[],
+        is_symmetric=True,
+        header=pl.lit(None),
+        description=pl.lit(None),
+        subsampler_description="",
     )
     assert len(task) == 0
     distance = distance_function("euclidean")

@@ -51,9 +51,8 @@ Two rules an implementation has to respect:
 ## Hand-built triplets
 
 When the triplets you want cannot be expressed as ON, BY and ACROSS conditions, build the cells yourself and
-hand them to [`Task.from_cells`][fastabx.Task.from_cells]. The DataFrame needs five columns: `index_a`, `index_b` and
-`index_x`, each a list of row indices into `Dataset.labels`, plus a `header` and a `description`
-string used when displaying the cell.
+hand them to [`Task.from_cells`][fastabx.Task.from_cells]. The DataFrame needs three columns: `index_a`, `index_b` and
+`index_x`, each a list of row indices into `Dataset.labels`.
 
 ```python
 import polars as pl
@@ -61,8 +60,6 @@ from fastabx import Score, Task
 
 cells = pl.DataFrame(
     {
-        "header": ["a-b"],
-        "description": ["ON(phone_ax = a, phone_b = b)"],
         "index_a": [[0, 2, 4]],
         "index_b": [[1, 3, 5]],
         "index_x": [[0, 2, 4]],
@@ -71,6 +68,9 @@ cells = pl.DataFrame(
 task = Task.from_cells(dataset, cells, is_symmetric=True)
 print(Score(task, "euclidean").collapse(weighted=True))
 ```
+
+The cells are displayed by their position and their sizes. To give them more telling names, add a `header` and a
+`description` column of strings.
 
 `is_symmetric` says whether A and X are the same set. When it is `True`, `index_a` and `index_x` must
 be equal row by row: scoring drops the diagonal of the distance matrix to avoid comparing a token with itself,

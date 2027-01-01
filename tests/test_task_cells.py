@@ -9,6 +9,7 @@ from fastabx import (
     EmptyTaskError,
     InputTypeError,
     PrecomputedCellsError,
+    Score,
     Task,
     UnknownConditionError,
 )
@@ -125,6 +126,33 @@ def test_task_iter_matches_indexing(tiny_dataset: Dataset) -> None:
         assert cell.description == task[i].description
 
 
+@pytest.mark.parametrize("across", [[], ["speaker"]])
+def test_headers_and_descriptions_are_built_when_reading_a_cell(tiny_dataset: Dataset, across: list[str]) -> None:
+    """They match the conditions of each cell, without being stored in the cells of the task."""
+    task = Task(tiny_dataset, on="phone", by=["context"], across=across)
+    assert not {"header", "description"} & set(task.cells.columns)
+    for cell, row in zip(task, task.cells.iter_rows(named=True), strict=True):
+        header = [
+            row["phone"],
+            row["phone_b"],
+            row["context"],
+            *([row["speaker"], row["speaker_x"]] if across else []),
+        ]
+        description = f"ON(phone_ax = {row['phone']}, phone_b = {row['phone_b']}), BY(context_abx = {row['context']})"
+        if across:
+            description += f", ACROSS(speaker_ab = {row['speaker']}, speaker_x = {row['speaker_x']})"
+        assert cell.header == "-".join(header)
+        assert cell.description == description
+
+
+def test_task_iter_numbers_cells_across_slices(tiny_dataset: Dataset) -> None:
+    """Iterating reads the cells slice by slice: the default headers must not restart at each of them."""
+    num_cells = 10_001  # One more than the default of ``pl.DataFrame.iter_slices``
+    cells = pl.DataFrame({"index_a": [[0]], "index_b": [[1]], "index_x": [[2]]})
+    task = Task.from_cells(tiny_dataset, pl.concat([cells] * num_cells), is_symmetric=False)
+    assert [cell.header for cell in task] == [f"cell-{i}" for i in range(num_cells)]
+
+
 def test_task_repr_reflects_conditions(tiny_dataset: Dataset) -> None:
     sub = Subsampler(max_size_group=3, max_x_across=2, seed=0)
     task = Task(tiny_dataset, on="phone", by=["context"], across=["speaker"], subsampler=sub)
@@ -165,12 +193,42 @@ def test_task_from_cells_respects_is_symmetric(tiny_dataset: Dataset) -> None:
     assert next(iter(precomputed)).is_symmetric is False
 
 
+def test_task_from_cells_default_header_and_description(tiny_dataset: Dataset) -> None:
+    """Only the index columns are required."""
+    cells = pl.DataFrame({"index_a": [[0, 1], [2, 3]], "index_b": [[4], [5, 6, 7]], "index_x": [[0, 1], [2, 3]]})
+    task = Task.from_cells(tiny_dataset, cells, is_symmetric=True)
+    assert task.cells.equals(cells)
+    assert [cell.header for cell in task] == ["cell-0", "cell-1"]
+    assert [cell.description for cell in task] == ["2 A, 1 B, 2 X", "2 A, 3 B, 2 X"]
+    assert task[-1].header == "cell-1"
+    assert repr(task[1]) == "Cell(\n\t2 A, 3 B, 2 X\n)"
+
+
+def test_task_from_cells_uses_the_given_header_and_description(tiny_dataset: Dataset) -> None:
+    """Each one is used if it is there, and only for display: they are not in the scored cells."""
+    cells = pl.DataFrame(
+        {"header": ["h", None], "index_a": [[0, 1], [2, 3]], "index_b": [[4], [5]], "index_x": [[0, 1], [2, 3]]}
+    )
+    task = Task.from_cells(tiny_dataset, cells, is_symmetric=True)
+    assert [cell.header for cell in task] == ["h", "cell-1"]
+    assert task[0].description == "2 A, 1 B, 2 X"
+    described = Task.from_cells(tiny_dataset, cells.with_columns(description=pl.lit("d")), is_symmetric=True)
+    assert described[0].description == "d"
+    assert Score(described, "euclidean", progress=False).cells.columns == [
+        "index_a",
+        "index_b",
+        "index_x",
+        "score",
+        "size",
+    ]
+
+
 def test_task_from_cells_rejects_missing_columns(tiny_dataset: Dataset) -> None:
     from fastabx.verify import PrecomputedCellsError
 
     real = Task(tiny_dataset, on="phone", by=["context"])
-    bad = real.cells.drop("header")
-    with pytest.raises(PrecomputedCellsError, match="header"):
+    bad = real.cells.drop("index_x")
+    with pytest.raises(PrecomputedCellsError, match="index_x"):
         Task.from_cells(tiny_dataset, bad, is_symmetric=True)
 
 
@@ -246,8 +304,6 @@ def test_empty_task_error_message_lists_conditions() -> None:
 def test_task_from_cells_rejects_empty_frame(tiny_dataset: Dataset) -> None:
     cells = pl.DataFrame(
         schema={
-            "header": pl.String,
-            "description": pl.String,
             "index_a": pl.List(pl.Int64),
             "index_b": pl.List(pl.Int64),
             "index_x": pl.List(pl.Int64),

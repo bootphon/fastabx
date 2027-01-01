@@ -95,7 +95,7 @@ describes what fastabx expects from that file.
 
 [`PrecomputedCellsError`][fastabx.PrecomputedCellsError]
 :   From [`Task.from_cells`][fastabx.Task.from_cells]. The message says which rule was broken: a missing column among
-    `header`, `description`, `index_a`, `index_b`, `index_x`; an index column that is not a list of integers; an
+    `index_a`, `index_b`, `index_x`; an index column that is not a list of integers; an
     empty index list; an index outside the dataset; or, for a symmetric task, a row where `index_a` and
     `index_x` differ, or one holding fewer than two rows in `index_a` — scoring a symmetric cell drops the
     diagonal, so a single A leaves no triplet at all. See [Extending fastabx](advanced/extending.md).
