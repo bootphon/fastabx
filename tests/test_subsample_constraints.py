@@ -1,5 +1,6 @@
 """Tests for ``fastabx.subsample`` and ``fastabx.constraints``."""
 
+from collections import Counter
 from collections.abc import Sequence
 
 import numpy as np
@@ -7,71 +8,24 @@ import polars as pl
 import pytest
 
 from fastabx import Dataset, Score, Task
+from fastabx.cell import CellIndices
 from fastabx.constraints import (
     InvalidConstraintsError,
     apply_constraints,
     constraints_all_different,
 )
-from fastabx.subsample import Subsampler, subsample_across_group, subsample_each_cell
-from fastabx.verify import InputTypeError
-
-
-def _cells_frame() -> pl.LazyFrame:
-    """Larger synthetic cells DataFrame (so subsample seeds are statistically distinguishable)."""
-    return pl.DataFrame(
-        {
-            "phone": ["a", "a"],
-            "phone_b": ["b", "b"],
-            "index_a": [list(range(20)), list(range(40, 60))],
-            "index_b": [list(range(20, 40)), list(range(60, 80))],
-            "index_x": [list(range(20)), list(range(40, 60))],
-        }
-    ).lazy()
-
-
-def test_subsample_each_cell_caps_sizes() -> None:
-    out = subsample_each_cell(_cells_frame(), size=5, seed=0).collect()
-    for col in ("index_a", "index_b", "index_x"):
-        for value in out[col].to_list():
-            assert len(value) == 5
-
-
-def test_subsample_each_cell_deterministic_for_seed() -> None:
-    a = subsample_each_cell(_cells_frame(), size=5, seed=42).collect()
-    b = subsample_each_cell(_cells_frame(), size=5, seed=42).collect()
-    assert a.equals(b)
-
-
-def test_subsample_each_cell_different_seed_different_selection() -> None:
-    # With 20-item lists and size=5, choosing the same 5-subset under two seeds has probability
-    # C(20,5) ** -1 ≈ 6e-5 per column. The combined event across A, B, X is astronomically rare.
-    a = subsample_each_cell(_cells_frame(), size=5, seed=0).collect()
-    b = subsample_each_cell(_cells_frame(), size=5, seed=1).collect()
-    assert (
-        a["index_a"].to_list() != b["index_a"].to_list()
-        or a["index_b"].to_list() != b["index_b"].to_list()
-        or a["index_x"].to_list() != b["index_x"].to_list()
-    )
+from fastabx.subsample import AcrossGroupSubsampler, BaseSubsampler, SizeSubsampler, Subsampler
+from fastabx.verify import InputTypeError, InvalidSubsamplingError
+from tests.reference import reference_subsample
 
 
 def test_subsampler_description() -> None:
-    sub = Subsampler(max_size_group=10, max_x_across=5)
-    desc = sub.description(with_across=True)
-    assert "10" in desc
-    assert "5" in desc
-    assert "X" in desc
-
-    desc_no_across = sub.description(with_across=False)
-    assert "10" in desc_no_across
-    assert "5" not in desc_no_across
-
-
-def test_subsampler_disabled_passes_through() -> None:
-    sub = Subsampler(max_size_group=None, max_x_across=None)
-    df = _cells_frame()
-    out = sub(df, with_across=False).collect()
-    expected = df.collect()
-    assert out.equals(expected)
+    size, across = "maximal number of A, B, or X in a cell: 10", "maximal number of X for (A, B): 5"
+    assert SizeSubsampler(10).description() == size
+    assert AcrossGroupSubsampler(5).description() == across
+    assert Subsampler(max_size_group=10, max_x_across=5).description() == f"{across}, {size}"
+    assert Subsampler(max_size_group=10, max_x_across=None).description() == size
+    assert not Subsampler(max_size_group=None, max_x_across=None).description()
 
 
 def test_subsampler_rejects_invalid_sizes() -> None:
@@ -84,12 +38,28 @@ def test_subsampler_rejects_invalid_sizes() -> None:
             Subsampler(max_size_group=size, max_x_across=None)  # ty: ignore[invalid-argument-type]
     with pytest.raises(InputTypeError):
         Subsampler(max_size_group=10, max_x_across=5, seed=0.5)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(InputTypeError):
+        Subsampler(max_size_group=None, max_x_across=None, seed=0.5)  # ty: ignore[invalid-argument-type]
 
 
-def test_subsampler_accepts_numpy_integers() -> None:
-    subsampler = Subsampler(np.int64(10), np.int32(5), seed=np.int64(3))  # ty: ignore[invalid-argument-type]
-    assert (subsampler.max_size_group, subsampler.max_x_across, subsampler.seed) == (10, 5, 3)
-    assert all(type(v) is int for v in (subsampler.max_size_group, subsampler.max_x_across, subsampler.seed))
+@pytest.mark.parametrize("subsampler", [SizeSubsampler, AcrossGroupSubsampler])
+def test_single_subsamplers_reject_invalid_parameters(
+    subsampler: type[SizeSubsampler] | type[AcrossGroupSubsampler],
+) -> None:
+    with pytest.raises(ValueError, match="at least 2"):
+        subsampler(1)
+    with pytest.raises(InputTypeError):
+        subsampler(None)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(InputTypeError):
+        subsampler(5, seed=0.5)  # ty: ignore[invalid-argument-type]
+
+
+def test_subsamplers_accept_numpy_integers() -> None:
+    for cls in (SizeSubsampler, AcrossGroupSubsampler):
+        subsampler = cls(np.int64(10), seed=np.int64(3))  # ty: ignore[invalid-argument-type]
+        assert (subsampler.size, subsampler.seed) == (10, 3)
+        assert type(subsampler.size) is type(subsampler.seed) is int
+    Subsampler(np.int64(10), np.int32(5), seed=np.int64(3))  # ty: ignore[invalid-argument-type]
 
 
 def test_constraints_all_different_builds_expressions() -> None:
@@ -190,23 +160,6 @@ def test_apply_constraints_symmetric_adds_index_inequality() -> None:
     assert any_false
 
 
-def test_subsample_across_group_caps_x_values() -> None:
-    df = pl.DataFrame(
-        {
-            "phone": ["a"] * 5,
-            "phone_b": ["b"] * 5,
-            "speaker": ["s1"] * 5,
-            "speaker_x": ["s2", "s3", "s4", "s5", "s6"],
-            "index_a": [[0], [0], [0], [0], [0]],
-            "index_b": [[1], [1], [1], [1], [1]],
-            "index_x": [[2], [3], [4], [5], [6]],
-        }
-    ).lazy()
-    out = subsample_across_group(df, size=2, seed=0).collect()
-    distinct_x_speakers = set(out["speaker_x"].to_list())
-    assert len(distinct_x_speakers) == 2
-
-
 @pytest.mark.parametrize("is_symmetric", [True, False])
 def test_apply_constraints_mask_order_matches_brute_force(*, is_symmetric: bool) -> None:
     """The flat mask must be in x-major, then a, then b order, element for element.
@@ -274,59 +227,6 @@ def test_condition_named_like_an_index_column_is_not_treated_as_one() -> None:
     assert 0 <= score.collapse(levels=["indexer"]) <= 1
 
 
-@pytest.mark.parametrize("conditions", [("a-b", "c", "a", "b-c"), ("a", "b", "a", "b")])
-def test_subsampling_keeps_each_cells_own_indices(conditions: tuple[str, str, str, str]) -> None:
-    """Neither colliding text keys nor identical metadata may merge distinct cells."""
-    p1, q1, p2, q2 = conditions
-    original = _cells_frame().collect().with_columns(pl.Series("p", [p1, p2]), pl.Series("q", [q1, q2]))
-    sampled = subsample_each_cell(original.lazy(), size=5, seed=0).collect()
-    for before, after in zip(original.iter_rows(named=True), sampled.iter_rows(named=True), strict=True):
-        for column in ("index_a", "index_b", "index_x"):
-            assert len(after[column]) == 5
-            assert set(after[column]).issubset(before[column])
-        assert after["index_a"] == after["index_x"]
-
-
-@pytest.mark.parametrize("size", [2, 5])
-def test_subsample_across_preserves_observed_tuples_and_groups(size: int) -> None:
-    """Sample tuples with unequal cardinalities, preserving even colliding A/B group labels."""
-    original = pl.DataFrame(
-        {
-            "phone": ["a-b"] * 3 + ["a"] * 3,
-            "phone_b": ["c"] * 3 + ["b-c"] * 3,
-            "speaker_x": ["Alice", "Alice", "Bob"] * 2,
-            "microphone_x": ["USB", "Studio", "Headset"] * 2,
-            "index_a": [[0]] * 3 + [[1]] * 3,
-            "index_b": [[2]] * 3 + [[3]] * 3,
-            "index_x": [[i] for i in range(4, 10)],
-        }
-    )
-    sampled = subsample_across_group(original.lazy(), size, seed=7).collect()
-    assert sampled.equals(subsample_across_group(original.lazy(), size, seed=7).collect())
-    assert sampled.height == 2 * min(size, 3)
-    for group in sampled.partition_by("phone"):
-        assert group.height == min(size, 3)
-    for row in sampled.iter_rows(named=True):
-        assert row in original.to_dicts()
-
-
-def test_subsample_across_caps_colliding_groups_independently() -> None:
-    original = pl.DataFrame(
-        {
-            "phone": ["a-b"] * 3 + ["a"] * 3,
-            "phone_b": ["c"] * 3 + ["b-c"] * 3,
-            "speaker_x": [f"s{i}" for i in range(6)],
-            "index_a": [[0]] * 3 + [[1]] * 3,
-            "index_b": [[2]] * 3 + [[3]] * 3,
-            "index_x": [[i] for i in range(4, 10)],
-        }
-    )
-    sampled = subsample_across_group(original.lazy(), size=2, seed=0).collect()
-    assert sampled.group_by("phone").len()["len"].to_list() == [2, 2]
-    for row in sampled.iter_rows(named=True):
-        assert row in original.to_dicts()
-
-
 def _mic_dataset(mic_name: str, mics: Sequence[object]) -> Dataset:
     rng = np.random.default_rng(0)
     features = rng.standard_normal((12, 3)).astype(np.float32)
@@ -390,28 +290,161 @@ def test_empty_constraints_raise() -> None:
         Score(Task(dataset, on="phone"), "euclidean", progress=False, constraints=[])
 
 
-@pytest.mark.parametrize("across", [None, ["speaker"], ["speaker", "session"]])
-@pytest.mark.parametrize(("max_size_group", "max_x_across"), [(2, None), (None, 2), (3, 2), (None, None), (100, 100)])
-def test_task_subsamples_like_the_complete_cells(
-    across: list[str] | None, max_size_group: int | None, max_x_across: int | None
-) -> None:
-    """``Task`` subsamples before attaching the datapoints; a subclass of ``Subsampler`` gets the complete cells."""
-
-    class CompleteCells(Subsampler):
-        pass
-
+def _subsampling_dataset() -> Dataset:
+    """Labels with a few datapoints per cell, where joining the phones with a hyphen gives the same text twice."""
     rng = np.random.default_rng(0)
     n = 300
     labels = {
-        "phone": rng.choice(list("abcd"), n).tolist(),
+        "phone": rng.choice(["a-b", "c", "a", "b-c"], n).tolist(),
         "context": rng.choice(["c1", "c2"], n).tolist(),
         "speaker": rng.choice(["s1", "s2", "s3", "s4"], n).tolist(),
         "session": rng.choice(["x", "y"], n).tolist(),
     }
-    dataset = Dataset.from_numpy(np.zeros((n, 1), dtype=np.float32), labels)
-    cells, expected = (
-        Task(dataset, on="phone", by=["context"], across=across, subsampler=cls(max_size_group, max_x_across, 3)).cells
-        for cls in (Subsampler, CompleteCells)
-    )
+    return Dataset.from_numpy(np.zeros((n, 1), dtype=np.float32), labels)
+
+
+ACROSS = pytest.mark.parametrize("across", [[], ["speaker"], ["speaker", "session"]])
+
+
+@ACROSS
+@pytest.mark.parametrize("seed", [0, 3])
+@pytest.mark.parametrize(
+    ("max_size_group", "max_x_across"), [(2, None), (None, 2), (3, 2), (10, 5), (None, None), (100, 100)]
+)
+def test_task_subsamples_like_the_reference(
+    across: list[str], max_size_group: int | None, max_x_across: int | None, seed: int
+) -> None:
+    """The same cells are kept, in the same order and with the same datapoints."""
+    dataset = _subsampling_dataset()
+    complete = Task(dataset, on="phone", by=["context"], across=across).cells
+    expected = reference_subsample(complete, max_size_group, max_x_across if across else None, seed)
+    subsampler = Subsampler(max_size_group, max_x_across, seed)
+    cells = Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler).cells
     assert cells.equals(expected)
     assert cells.schema == expected.schema
+
+
+@ACROSS
+def test_subsampled_cells_are_taken_from_the_complete_ones(across: list[str]) -> None:
+    dataset = _subsampling_dataset()
+    conditions = ["phone", "phone_b", "context", *across, *(f"{name}_x" for name in across)]
+    complete = Task(dataset, on="phone", by=["context"], across=across).cells.rows_by_key(conditions, named=True)
+    cells = Task(dataset, on="phone", by=["context"], across=across, subsampler=Subsampler(4, 2)).cells
+    for row in cells.iter_rows(named=True):
+        (before,) = complete[tuple(row[name] for name in conditions)]
+        for column in ("index_a", "index_b", "index_x"):
+            assert len(row[column]) == min(4, len(before[column]))
+            assert set(row[column]) <= set(before[column])
+        assert across or row["index_a"] == row["index_x"]
+    num_x = Counter(
+        key[: 3 + len(across)] for key in complete
+    )  # Without across conditions, a single X for each (A, B)
+    assert len(cells) == sum(min(2, count) for count in num_x.values())
+
+
+def test_subsampling_depends_on_the_seed() -> None:
+    dataset = _subsampling_dataset()
+    first, second = (
+        Task(dataset, on="phone", across=["speaker"], subsampler=Subsampler(4, 2, seed)).cells for seed in (0, 1)
+    )
+    assert first["speaker_x"].to_list() != second["speaker_x"].to_list()
+    assert first["index_a"].to_list() != second["index_a"].to_list()
+
+
+@ACROSS
+def test_subsampler_chains_the_two_others(across: list[str]) -> None:
+    dataset = _subsampling_dataset()
+    both, chained, reverse = (
+        Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler).cells
+        for subsampler in (
+            Subsampler(3, 2, seed=1),
+            AcrossGroupSubsampler(2, seed=1) + SizeSubsampler(3, seed=1),
+            SizeSubsampler(3, seed=1) + AcrossGroupSubsampler(2, seed=1),
+        )
+    )
+    assert both.equals(chained)
+    assert both.equals(reverse)
+
+
+class FirstCells(BaseSubsampler):
+    """An extension that only changes the cells."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        return CellIndices(indices.cells.head(self.size), indices.groups)
+
+
+class FirstItems(BaseSubsampler):
+    """An extension that only changes the groups of datapoints."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        return CellIndices(indices.cells, indices.groups.with_columns(pl.col("index").list.head(self.size)))
+
+
+class FirstItemsOfX(BaseSubsampler):
+    """An extension that changes both, to give X its own version of the groups."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        num_groups = indices.groups.select(pl.len()).collect().item()
+        of_x = indices.groups.select(pl.col("group") + num_groups, pl.col("index").list.head(self.size))
+        cells = indices.cells.with_columns(pl.col("group_x") + num_groups)
+        return CellIndices(cells, pl.concat([indices.groups, of_x]))
+
+
+@ACROSS
+def test_custom_subsamplers_are_chained_with_the_others(across: list[str]) -> None:
+    dataset = _subsampling_dataset()
+    custom, builtin = (
+        Task(dataset, on="phone", by=["context"], across=across, subsampler=subsampler)
+        for subsampler in (Subsampler(None, 2) + FirstCells(7) + FirstItems(3), AcrossGroupSubsampler(2))
+    )
+    index = pl.col("index_a", "index_b", "index_x")
+    assert custom.cells.equals(builtin.cells.head(7).with_columns(index.list.head(3)))
+    assert "FirstCells, FirstItems" in repr(custom)
+
+
+def test_custom_subsampler_can_treat_x_differently() -> None:
+    dataset = _subsampling_dataset()
+    complete = Task(dataset, on="phone", across=["speaker"]).cells
+    cells = Task(dataset, on="phone", across=["speaker"], subsampler=FirstItemsOfX(1)).cells
+    assert cells.equals(complete.with_columns(pl.col("index_x").list.head(1)))
+    with pytest.raises(InvalidSubsamplingError, match="same set"):
+        Task(dataset, on="phone", subsampler=FirstItemsOfX(4))
+
+
+def test_subsampling_must_leave_enough_datapoints() -> None:
+    """Without across conditions, a single A has no triplet left once the diagonal is dropped."""
+    dataset = _subsampling_dataset()
+    assert len(Task(dataset, on="phone", across=["speaker"], subsampler=FirstItems(1))) > 0
+    with pytest.raises(InvalidSubsamplingError, match="less than 2 datapoints in 'index_a'"):
+        Task(dataset, on="phone", subsampler=FirstItems(1))
+    with pytest.raises(InvalidSubsamplingError, match="less than 1 datapoints in 'index_a'"):
+        Task(dataset, on="phone", across=["speaker"], subsampler=FirstItems(0))
+
+
+def test_subsampling_must_keep_the_groups_of_its_cells() -> None:
+    class FirstGroup(BaseSubsampler):
+        def __call__(self, indices: CellIndices) -> CellIndices:
+            return CellIndices(indices.cells, indices.groups.head(1))
+
+    with pytest.raises(InvalidSubsamplingError, match="datapoints in 'index_a'"):
+        Task(_subsampling_dataset(), on="phone", subsampler=FirstGroup())
+
+
+def test_group_numbers_must_be_unique() -> None:
+    """Otherwise each cell would silently be there several times."""
+
+    class Twice(BaseSubsampler):
+        def __call__(self, indices: CellIndices) -> CellIndices:
+            return CellIndices(indices.cells, pl.concat([indices.groups, indices.groups]))
+
+    with pytest.raises(pl.exceptions.ComputeError, match="m:1"):
+        Task(_subsampling_dataset(), on="phone", subsampler=Twice())

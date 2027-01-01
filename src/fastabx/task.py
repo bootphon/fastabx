@@ -6,13 +6,14 @@ import polars as pl
 
 from fastabx.cell import Cell, cell_description, cell_header, cell_indices_on_by, cell_indices_on_by_across
 from fastabx.dataset import Dataset
-from fastabx.subsample import Subsampler, subsample_cell_indices
+from fastabx.subsample import BaseSubsampler
 from fastabx.verify import (
     CELL_INDEX_COLUMNS,
     InputTypeError,
     verify_conditions_exist,
     verify_dataset_labels,
     verify_precomputed_cells,
+    verify_subsampled_cells,
     verify_task_conditions,
     verify_task_is_not_empty,
 )
@@ -25,21 +26,19 @@ def task_cells(
     on: str,
     by: list[str],
     across: list[str],
-    subsampler: Subsampler | None,
+    subsampler: BaseSubsampler | None,
 ) -> pl.DataFrame:
     """Build cells from the dataset and the task conditions."""
     if across:
         indices = cell_indices_on_by_across(dataset.labels.lazy(), on, by, across)
     else:
         indices = cell_indices_on_by(dataset.labels.lazy(), on, by)
-    if type(subsampler) is Subsampler:
-        max_x_across = subsampler.max_x_across if across else None
-        cells = subsample_cell_indices(indices, subsampler.max_size_group, max_x_across, subsampler.seed).attach()
-    else:
-        cells = indices.attach()
-        if subsampler is not None:  # A subclass may override how the complete cells are subsampled.
-            cells = subsampler(cells, with_across=bool(across))
-    return cells.collect()
+    if subsampler is not None:
+        indices = subsampler(indices)
+    cells = indices.attach().collect()
+    if subsampler is not None:
+        verify_subsampled_cells(cells, is_symmetric=not across)
+    return cells
 
 
 class Task:
@@ -67,7 +66,7 @@ class Task:
         on: str,
         by: list[str] | None = None,
         across: list[str] | None = None,
-        subsampler: Subsampler | None = None,
+        subsampler: BaseSubsampler | None = None,
     ) -> None:
         for conditions in (by, across):
             if isinstance(conditions, str):
@@ -88,7 +87,7 @@ class Task:
             is_symmetric=not bool(across),
             header=cell_header(on, by, across),
             description=cell_description(on, by, across),
-            subsampler_description=subsampler.description(with_across=bool(across)) if subsampler is not None else "",
+            subsampler_description=subsampler.description() if subsampler is not None else "",
         )
 
     def _set_parts(

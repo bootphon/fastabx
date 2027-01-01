@@ -18,6 +18,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import polars as pl
@@ -61,6 +62,11 @@ def in_memory(labels: pl.DataFrame, features: list[np.ndarray]) -> Dataset:
     indices = {i: (int(end - length), int(end)) for i, (end, length) in enumerate(zip(ends, lengths, strict=True))}
     data = torch.from_numpy(np.concatenate(features))
     return Dataset(labels, InMemoryAccessor(indices, data, torch.device("cpu")))
+
+
+def items(dataset: Dataset) -> InMemoryAccessor:
+    """Return the accessor of a dataset, which here can always be indexed and iterated over."""
+    return cast("InMemoryAccessor", dataset.accessor)
 
 
 def score(dataset: Dataset, **task_kwargs: object) -> Callable[[], float]:
@@ -128,7 +134,7 @@ def scenario_pool() -> Callable[[], float]:
 
     def run() -> float:
         mean, hamming = pool_dataset(dataset, "mean"), pool_dataset(dataset, "hamming")
-        return float(sum(x.sum() for x in mean.accessor) + sum(x.sum() for x in hamming.accessor))
+        return float(sum(x.sum() for x in items(mean)) + sum(x.sum() for x in items(hamming)))
 
     return run
 
@@ -141,7 +147,7 @@ def scenario_from_numpy() -> Callable[[], float]:
 
     def run() -> float:
         dataset = Dataset.from_numpy(features, labels, device="cpu")
-        return float(dataset.accessor[len(features) - 1].sum())
+        return float(items(dataset)[len(features) - 1].sum())
 
     return run
 
@@ -176,7 +182,7 @@ def scenario_from_item() -> Callable[[], float]:
 
     def run() -> float:
         dataset = Dataset.from_item(item, root, 100, device="cpu", progress=False)
-        return float(dataset.accessor[0].sum())
+        return float(items(dataset)[0].sum())
 
     return run
 
@@ -190,7 +196,7 @@ def scenario_from_item_with_times() -> Callable[[], float]:
 
     def run() -> float:
         dataset = Dataset.from_item_with_times(item, root, root / "times", device="cpu", progress=False)
-        return float(dataset.accessor[0].sum())
+        return float(items(dataset)[0].sum())
 
     return run
 

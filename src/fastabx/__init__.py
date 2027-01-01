@@ -2,7 +2,7 @@
 
 from fastabx.accessor import Accessor, Batch, InMemoryAccessor
 from fastabx.alignment import Alignment, AlignmentName
-from fastabx.cell import Cell
+from fastabx.cell import Cell, CellIndices
 from fastabx.constraints import Constraints, InvalidConstraintsError, constraints_all_different
 from fastabx.dataset import Dataset
 from fastabx.distance import (
@@ -24,7 +24,7 @@ from fastabx.loading import (
 )
 from fastabx.pooling import PooledDataset, PoolingName, pool_dataset
 from fastabx.score import CollapseError, EmptyScoreError, Score
-from fastabx.subsample import Subsampler
+from fastabx.subsample import AcrossGroupSubsampler, BaseSubsampler, SizeSubsampler, Subsampler
 from fastabx.task import Task
 from fastabx.verify import (
     DuplicateConditionsError,
@@ -37,6 +37,7 @@ from fastabx.verify import (
     InvalidFeatureDtypeError,
     InvalidFeaturesError,
     InvalidLevelsError,
+    InvalidSubsamplingError,
     LabelReservedNameError,
     LabelSuffixError,
     MissingLabelError,
@@ -49,10 +50,13 @@ from fastabx.zerospeech import InvalidSpeakerOrContextError, MissingMaxXAcrossEr
 
 __all__ = [
     "Accessor",
+    "AcrossGroupSubsampler",
     "Alignment",
     "AlignmentName",
+    "BaseSubsampler",
     "Batch",
     "Cell",
+    "CellIndices",
     "CollapseError",
     "Constraints",
     "Dataset",
@@ -78,6 +82,7 @@ __all__ = [
     "InvalidItemFileError",
     "InvalidLevelsError",
     "InvalidSpeakerOrContextError",
+    "InvalidSubsamplingError",
     "InvalidTimesError",
     "LabelReservedNameError",
     "LabelSuffixError",
@@ -90,6 +95,7 @@ __all__ = [
     "PoolingName",
     "PrecomputedCellsError",
     "Score",
+    "SizeSubsampler",
     "Subsampler",
     "Task",
     "TimesArrayDimensionError",

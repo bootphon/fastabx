@@ -75,6 +75,11 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - `Accessor.lengths` is given any array-like of indices, like `Accessor.batched`, instead of a list only.
 - `Dataset`, `Batch` and `Cell` are compared by identity: `==` used to raise an error on their tensors or labels.
 - `zerospeech_abx` rejects an unknown distance before loading the features.
+- `Subsampler` chains two new subsamplers, `AcrossGroupSubsampler` and `SizeSubsampler`, and `Task` accepts any
+  `BaseSubsampler`. They are called on a `CellIndices`, the cells before their datapoints are attached, and no longer on
+  a DataFrame of complete cells. `Subsampler.__call__` and `Subsampler.description` no longer take `with_across`.
+  `Subsampler(max_size_group, max_x_across, seed)` still gives the same cells, but no longer has these three as
+  attributes.
 - `Task.from_cells` only requires the `index_a`, `index_b` and `index_x` columns: `header` and `description` are optional.
 - `Task.cells` no longer has the `header` and `description` columns, which took most of its memory: they are built when
   a `Cell` is read. Cells taken from `Task.cells` and given to `Task.from_cells` get the default ones, unless these

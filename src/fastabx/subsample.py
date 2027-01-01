@@ -1,75 +1,115 @@
-"""Subsampling functions."""
+"""Subsample the cells of a task."""
+
+import abc
+from collections.abc import Iterable
 
 import polars as pl
 import polars.selectors as cs
 
-from fastabx.cell import INDEX_COLUMNS, CellIndices
+from fastabx.cell import CellIndices
 from fastabx.verify import verify_subsampler_params
 
-__all__ = ["Subsampler"]
+__all__ = ["AcrossGroupSubsampler", "BaseSubsampler", "SizeSubsampler", "Subsampler"]
 
 
-def subsample_each_cell(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
-    """Subsample each cell by taking at most ``size`` instances of A, B, and X independently.
+class BaseSubsampler(abc.ABC):
+    """Base class of the subsamplers of a :py:class:`.Task`.
 
-    The shuffle uses a single fixed ``seed`` under ``.over("__group")``. Because ``shuffle(seed)``
-    applies the *same* permutation to every equal-length group, this is what keeps A and X in step
-    for symmetric cells (where ``index_a == index_x``): both columns are shuffled identically, so
-    ``.head(size)`` selects the same subset and the diagonal exclusion in scoring stays valid.
-
-    The flip side is that the choice of which items survive is correlated across cells of the same
-    size rather than drawn independently per cell. This is intentional (it preserves the A/X
-    invariant and keeps the subsampling reproducible), but it is *not* an i.i.d. sample; do not rely
-    on per-cell independence of the retained items.
+    Implement ``__call__`` to subsample the cells in your own way.
+    Subsamplers are chained with ``+``: ``first + second`` applies ``first``, then ``second``.
     """
-    return (
-        df.with_row_index("__group")
-        .with_columns(
-            INDEX_COLUMNS.explode(empty_as_null=False).shuffle(seed=seed).implode().over("__group").list.head(size)
-        )
-        .select(cs.exclude("__group"))
-    )
+
+    @abc.abstractmethod
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        """Return the cells to keep, and the datapoints to keep in each group."""
+
+    def description(self) -> str:
+        """Return a description of the subsampling, displayed with the task."""
+        return type(self).__name__
+
+    def __add__(self, other: "BaseSubsampler") -> "BaseSubsampler":
+        """Chain two subsamplers."""
+        return ConcatSubsampler([self, other])
 
 
-def subsample_across_group(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
-    """Retain up to ``size`` observed tuples of X conditions for each A/B condition group."""
-    x_cols = [c for c in df.collect_schema() if c.endswith("_x") and c != "index_x"]
-    group_cols = df.select(~(INDEX_COLUMNS | cs.ends_with("_x"))).collect_schema().names()
-    return (
-        df.group_by(group_cols, maintain_order=True)
-        .agg(pl.struct(x_cols).unique(maintain_order=True).shuffle(seed).head(size).alias("__group"))
-        .explode("__group", empty_as_null=False)
-        .unnest("__group")
-        .join(df, on=[*group_cols, *x_cols], how="left", maintain_order="left")
-    )
+class ConcatSubsampler(BaseSubsampler):
+    """Apply several subsamplers, one after the other."""
+
+    def __init__(self, subsamplers: Iterable[BaseSubsampler]) -> None:
+        self.subsamplers = list(subsamplers)
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        """Apply each subsampler."""
+        for subsampler in self.subsamplers:
+            indices = subsampler(indices)
+        return indices
+
+    def description(self) -> str:
+        """Return the descriptions of all the subsamplers."""
+        return ", ".join(subsampler.description() for subsampler in self.subsamplers)
 
 
-def subsample_cell_indices(
-    indices: CellIndices, max_size_group: int | None, max_x_across: int | None, seed: int
-) -> CellIndices:
-    """Subsample cells before their datapoints are attached. Gives the same cells as doing it afterwards.
+class SizeSubsampler(BaseSubsampler):
+    """Limit each group of datapoints, and so the A, B and X of each cell, to ``size`` datapoints.
 
-    An (A, B) pair is identified by its two list numbers, and has one cell per tuple of X conditions, so those tuples
-    are sampled as in :py:func:`subsample_across_group`, without having to deduplicate them nor to join them back.
-    :py:func:`subsample_each_cell` applies the same permutation to all the lists of the same length, so a list of
-    datapoints is subsampled in the same way in every cell. It is enough to do it once per list.
+    A group keeps the same datapoints in all the cells where it appears. This is why A and X remain the same set in
+    symmetric cells, where scoring relies on it to drop the diagonal. The same permutation is applied to all the groups
+    of the same length: the datapoints they retain are correlated rather than drawn independently.
+
+    :param size: Maximum number of instances of A, B, or X in each :py:class:`.Cell`.
+    :param seed: The random seed for the subsampling, default is 0.
     """
-    cells, lookup = indices.cells, indices.lookup
-    if max_x_across is not None:
-        sampled = pl.struct(cs.ends_with("_x")).shuffle(seed).head(max_x_across).alias("__group")
+
+    def __init__(self, size: int, seed: int = 0) -> None:
+        verify_subsampler_params(size, seed=seed)
+        self.size = int(size)
+        self.seed = int(seed)
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        """Subsample the groups."""
+        shuffled = pl.col("index").explode(empty_as_null=False).shuffle(seed=self.seed).implode().over("group")
+        return CellIndices(indices.cells, indices.groups.with_columns(shuffled.list.head(self.size)))
+
+    def description(self) -> str:
+        """Return a description of the subsampling."""
+        return f"maximal number of A, B, or X in a cell: {self.size}"
+
+
+class AcrossGroupSubsampler(BaseSubsampler):
+    """Limit the number of X considered for given A and B, when using "across" conditions.
+
+    An (A, B) pair has one cell for each observed combination of the "across" values of X: at most ``size`` of them are
+    kept. A task without "across" conditions is left unchanged.
+
+    :param size: Maximum number of X considered for given values of A and B.
+    :param seed: The random seed for the subsampling, default is 0.
+    """
+
+    def __init__(self, size: int, seed: int = 0) -> None:
+        verify_subsampler_params(size, seed=seed)
+        self.size = int(size)
+        self.seed = int(seed)
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        """Subsample the cells."""
+        of_x = cs.ends_with("_x")
+        if indices.cells.select(of_x).collect_schema().names() == ["group_x"]:
+            return indices
+        sampled = pl.struct(of_x).shuffle(self.seed).head(self.size).alias("__group")
         cells = (
-            cells.group_by("__lookup", "__lookup_b", maintain_order=True)
-            .agg((~cs.ends_with("_x")).first(), sampled)
+            indices.cells.group_by("group_a", "group_b", maintain_order=True)
+            .agg((~of_x).first(), sampled)
             .explode("__group", empty_as_null=False)
             .unnest("__group")
         )
-    if max_size_group is not None:
-        shuffled = pl.col("index").explode(empty_as_null=False).shuffle(seed=seed).implode().over("__lookup")
-        lookup = lookup.with_columns(shuffled.list.head(max_size_group))
-    return CellIndices(cells, lookup)
+        return CellIndices(cells, indices.groups)
+
+    def description(self) -> str:
+        """Return a description of the subsampling."""
+        return f"maximal number of X for (A, B): {self.size}"
 
 
-class Subsampler:
+class Subsampler(ConcatSubsampler):
     """Subsample the ABX :py:class:`.Task`.
 
     Each cell is limited to ``max_size_group`` items for A, B and X independently.
@@ -91,24 +131,10 @@ class Subsampler:
     """
 
     def __init__(self, max_size_group: int | None, max_x_across: int | None, seed: int = 0) -> None:
-        verify_subsampler_params(max_size_group, max_x_across, seed=seed)
-        self.max_size_group = None if max_size_group is None else int(max_size_group)
-        self.max_x_across = None if max_x_across is None else int(max_x_across)
-        self.seed = int(seed)
-
-    def __call__(self, lazy_cells: pl.LazyFrame, *, with_across: bool) -> pl.LazyFrame:
-        """Subsample the cells."""
-        if with_across and self.max_x_across is not None:
-            lazy_cells = subsample_across_group(lazy_cells, self.max_x_across, self.seed)
-        if self.max_size_group is not None:
-            lazy_cells = subsample_each_cell(lazy_cells, self.max_size_group, self.seed)
-        return lazy_cells
-
-    def description(self, *, with_across: bool) -> str:
-        """Return a description of the subsampling."""
-        desc = []
-        if self.max_size_group is not None:
-            desc.append(f"maximal number of A, B, or X in a cell: {self.max_size_group}")
-        if with_across and self.max_x_across is not None:
-            desc.append(f"maximal number of X for (A, B): {self.max_x_across}")
-        return ",".join(desc)
+        verify_subsampler_params(seed=seed)  # Even if everything is disabled.
+        subsamplers: list[BaseSubsampler] = []
+        if max_x_across is not None:
+            subsamplers.append(AcrossGroupSubsampler(max_x_across, seed))
+        if max_size_group is not None:
+            subsamplers.append(SizeSubsampler(max_size_group, seed))
+        super().__init__(subsamplers)

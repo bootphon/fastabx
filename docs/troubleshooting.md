@@ -87,7 +87,8 @@ describes what fastabx expects from that file.
     values of the ON condition among datapoints sharing the same BY values, with at least two instances
     available for A. The most common cause is a BY condition that is redundant with the ON condition — if
     every speaker utters a single phone, then `on="#phone", by=["speaker"]` can never pair two phones
-    together. Otherwise, the corpus is too small for the conditions asked for.
+    together. Otherwise, the corpus is too small for the conditions asked for, or a custom subsampler removed
+    every cell.
 
 [`InputTypeError`][fastabx.InputTypeError]
 :   A condition is not a string, or a [`Subsampler`][fastabx.Subsampler] got a non-integer size or `seed`. The
@@ -99,6 +100,11 @@ describes what fastabx expects from that file.
     empty index list; an index outside the dataset; or, for a symmetric task, a row where `index_a` and
     `index_x` differ, or one holding fewer than two rows in `index_a` — scoring a symmetric cell drops the
     diagonal, so a single A leaves no triplet at all. See [Extending fastabx](advanced/extending.md).
+
+[`InvalidSubsamplingError`][fastabx.InvalidSubsamplingError]
+:   A custom subsampler left a cell without enough datapoints, or changed A without changing X in a task without ACROSS
+    conditions. The built-in [`Subsampler`][fastabx.Subsampler] never does. See
+    [Custom subsampling](advanced/extending.md#custom-subsampling).
 
 [`InvalidCellError`][fastabx.InvalidCellError]
 :   A hand-built [`Cell`][fastabx.Cell] whose A, B and X are not all 3D tensors, do not share a feature dimension, or

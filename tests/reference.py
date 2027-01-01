@@ -1,14 +1,21 @@
-"""Reference ABX oracle: slow, pure-loop, intentionally independent of the production code.
+"""Reference implementations, slow and independent of the production code: scoring, and subsampling.
 
-Used as the ground truth for cell-level scoring tests. Only supports pooled cells
+The ABX oracle is in pure loops. Used as the ground truth for cell-level scoring tests. Only supports pooled cells
 (sequence length 1), which is enough to validate the production distance + scoring math.
 DTW equivalence is covered by comparing the grouped engine against ``abx_on_cell``.
+
+The subsampling one works on complete cells. It was the implementation of ``Subsampler`` up to fastabx 0.10, so it also
+checks that the cells kept for a given seed never change.
 """
 
 import math
 from collections.abc import Sequence
 
 import numpy as np
+import polars as pl
+import polars.selectors as cs
+
+INDEX_COLUMNS = cs.by_name("index_a", "index_b", "index_x")
 
 
 def _normalize(features: np.ndarray) -> np.ndarray:
@@ -76,3 +83,50 @@ def reference_abx_pooled(
                 total += sc
                 count += 1
     return 1.0 - (total / count)
+
+
+def _reference_subsample_each_cell(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
+    """Subsample each cell by taking at most ``size`` instances of A, B, and X independently.
+
+    The shuffle uses a single fixed ``seed`` under ``.over("__group")``. Because ``shuffle(seed)``
+    applies the *same* permutation to every equal-length group, this is what keeps A and X in step
+    for symmetric cells (where ``index_a == index_x``): both columns are shuffled identically, so
+    ``.head(size)`` selects the same subset and the diagonal exclusion in scoring stays valid.
+
+    The flip side is that the choice of which items survive is correlated across cells of the same
+    size rather than drawn independently per cell. This is intentional (it preserves the A/X
+    invariant and keeps the subsampling reproducible), but it is *not* an i.i.d. sample; do not rely
+    on per-cell independence of the retained items.
+    """
+    return (
+        df.with_row_index("__group")
+        .with_columns(
+            INDEX_COLUMNS.explode(empty_as_null=False).shuffle(seed=seed).implode().over("__group").list.head(size)
+        )
+        .select(cs.exclude("__group"))
+    )
+
+
+def _reference_subsample_across_group(df: pl.LazyFrame, size: int, seed: int) -> pl.LazyFrame:
+    """Retain up to ``size`` observed tuples of X conditions for each A/B condition group."""
+    x_cols = [c for c in df.collect_schema() if c.endswith("_x") and c != "index_x"]
+    group_cols = df.select(~(INDEX_COLUMNS | cs.ends_with("_x"))).collect_schema().names()
+    return (
+        df.group_by(group_cols, maintain_order=True)
+        .agg(pl.struct(x_cols).unique(maintain_order=True).shuffle(seed).head(size).alias("__group"))
+        .explode("__group", empty_as_null=False)
+        .unnest("__group")
+        .join(df, on=[*group_cols, *x_cols], how="left", maintain_order="left")
+    )
+
+
+def reference_subsample(
+    cells: pl.DataFrame, max_size_group: int | None, max_x_across: int | None, seed: int
+) -> pl.DataFrame:
+    """Subsample complete cells. ``max_x_across`` must be ``None`` without across conditions."""
+    df = cells.lazy()
+    if max_x_across is not None:
+        df = _reference_subsample_across_group(df, max_x_across, seed)
+    if max_size_group is not None:
+        df = _reference_subsample_each_cell(df, max_size_group, seed)
+    return df.collect()

@@ -46,6 +46,8 @@ used as conditions are unaffected.
     options:
       members: false
 
+See [Subsampling](#subsampling) to subsample the cells in another way.
+
 ::: fastabx.Score
     options:
       members:
@@ -90,6 +92,33 @@ Type alias for `Literal["mean", "hamming"]`.
       members:
         - num_triplets
         - needs_alignment
+
+### Subsampling { #subsampling }
+
+[Custom subsampling](advanced/extending.md#custom-subsampling) explains how to write a subsampler.
+
+::: fastabx.BaseSubsampler
+    options:
+      heading_level: 4
+      members:
+        - __call__
+        - description
+        - __add__
+
+::: fastabx.SizeSubsampler
+    options:
+      heading_level: 4
+      members: false
+
+::: fastabx.AcrossGroupSubsampler
+    options:
+      heading_level: 4
+      members: false
+
+::: fastabx.CellIndices
+    options:
+      heading_level: 4
+      members: false
 
 ### Accessor
 
@@ -244,6 +273,7 @@ have memory to spare and the cells are small.
         - MissingLabelError
         - UnknownConditionError
         - PrecomputedCellsError
+        - InvalidSubsamplingError
         - InvalidCellError
 
 ### Scoring

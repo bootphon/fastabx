@@ -69,7 +69,7 @@ If you use fastabx in your work, please cite it:
     - [Coming from other libraries](advanced/comparison.md): differences with ABXpy and Libri-Light / ZeroSpeech 2021.
     - [Slicing features](advanced/slicing.md): how the onset and offset of a token are turned into a range of frames.
     - [Performance and memory](advanced/performance.md): what is allocated, and how to make it fit.
-    - [Extending fastabx](advanced/extending.md): pooling, custom alignments, distances, accessors and hand-built cells.
+    - [Extending fastabx](advanced/extending.md): pooling, custom alignments, subsamplers, distances, accessors and hand-built cells.
 - [API reference](api.md)
 - [Troubleshooting](troubleshooting.md)
 

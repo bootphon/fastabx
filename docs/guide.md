@@ -144,6 +144,8 @@ print(len(task))
 # 1346484
 ```
 
+To subsample the cells in another way, see [Custom subsampling](advanced/extending.md#custom-subsampling).
+
 Once the task is built, the actual evaluation is conducted using the [`Score`][fastabx.Score] class.
 A [`Score`][fastabx.Score] is instantiated with the [`Task`][fastabx.Task] and the name of a distance (such as
 "angular", "euclidean", etc.). After the scores of each [`Cell`][fastabx.Cell] have been computed, they can be

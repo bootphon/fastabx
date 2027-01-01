@@ -8,8 +8,9 @@ import polars.selectors as cs
 from fastabx.accessor import Batch
 from fastabx.verify import CELL_INDEX_COLUMNS, MIN_A_LEN, verify_cell
 
-__all__ = ["Cell"]
+__all__ = ["Cell", "CellIndices"]
 
+GROUP_COLUMNS = ("group_a", "group_b", "group_x")
 INDEX_COLUMNS = cs.by_name(*CELL_INDEX_COLUMNS, require_all=False)
 
 
@@ -57,27 +58,35 @@ class Cell:
         return "Cell(\n\t" + ")\n\t".join(self.description.split("), ")) + "\n)"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class CellIndices:
-    """The cells of a task, before the datapoint indices of A, B and X are attached to them.
+    """The cells of a task, before the datapoints of A, B and X are attached to them.
 
-    A list of datapoints appears in many cells. Until :py:meth:`attach`, cells only refer to it by its number, so
-    they are cheap to filter, sort and subsample.
+    The same group of datapoints appears in many cells. Until :py:meth:`attach`, cells only refer to it by its number,
+    so they are cheap to filter, sort and subsample.
 
-    :param cells: The cells, with the ``__lookup``, ``__lookup_b`` and ``__lookup_x`` numbers of their A, B and X.
-    :param lookup: The ``index`` list of datapoints of each ``__lookup`` number.
+    :param cells: One row per cell, with its conditions and the numbers ``group_a``, ``group_b`` and ``group_x`` of its
+        groups of datapoints. A and X are the same group if there are no across conditions.
+    :param groups: One row per group, with its number ``group`` and the list ``index`` of its datapoints, which are row
+        indices into ``dataset.labels``. The numbers must be unique.
     """
 
     cells: pl.LazyFrame
-    lookup: pl.LazyFrame
+    groups: pl.LazyFrame
 
     def attach(self) -> pl.LazyFrame:
         """Return the cells with their ``index_a``, ``index_b`` and ``index_x`` lists."""
         cells = self.cells
-        for number, name in (("__lookup", "index_a"), ("__lookup_b", "index_b"), ("__lookup_x", "index_x")):
-            lists = self.lookup.rename({"__lookup": number, "index": name})
-            cells = cells.join(lists, on=number, how="left", maintain_order="left")
-        return cells.select(cs.exclude("__lookup", "__lookup_b", "__lookup_x"))
+        for number, name in zip(GROUP_COLUMNS, CELL_INDEX_COLUMNS, strict=True):
+            lists = self.groups.select(pl.col("group").alias(number), pl.col("index").alias(name))
+            cells = cells.join(lists, on=number, how="left", maintain_order="left", validate="m:1")
+        return cells.select(cs.exclude(GROUP_COLUMNS))
+
+
+def number_groups(cells: pl.LazyFrame, lookup: pl.LazyFrame) -> CellIndices:
+    """Name the ``__lookup`` numbers used to build the cells, now that they cannot collide with a condition."""
+    names = dict(zip(("__lookup", "__lookup_b", "__lookup_x"), GROUP_COLUMNS, strict=True))
+    return CellIndices(cells.rename(names), lookup.select(pl.col("__lookup").alias("group"), "index"))
 
 
 def cell_indices_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> CellIndices:
@@ -98,7 +107,7 @@ def cell_indices_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> CellIndices:
         .sort("__lookup", "__lookup_b")
         .with_columns(__lookup_x=pl.col("__lookup"))  # X and A are the same set
     )
-    return CellIndices(cells, df.select("__lookup", "index"))
+    return number_groups(cells, df)
 
 
 def cells_on_by(df: pl.LazyFrame, on: str, by: list[str]) -> pl.LazyFrame:
@@ -135,7 +144,7 @@ def cell_indices_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: 
         .filter(*[pl.col(c) != pl.col(f"{c}_x") for c in across])  # A_across, B_across != X_across
         .sort("__lookup", "__lookup_b", "__lookup_x")
     )
-    return CellIndices(cells, df.select("__lookup", "index"))
+    return number_groups(cells, df)
 
 
 def cells_on_by_across(df: pl.LazyFrame, on: str, by: list[str], across: list[str]) -> pl.LazyFrame:

@@ -48,6 +48,95 @@ Two rules an implementation has to respect:
   X-to-B distance; an unnormalized distance would systematically favour the shorter pair.
 - **Read only the `(sx[i], sy[j])` sub-block of each pair.** Everything beyond those lengths is padding.
 
+## Custom subsampling { #custom-subsampling }
+
+The [`Subsampler`][fastabx.Subsampler] chains the two rules of Libri-Light. Each of them is also available separately:
+[`AcrossGroupSubsampler`][fastabx.AcrossGroupSubsampler] limits the number of X for given A and B, and
+[`SizeSubsampler`][fastabx.SizeSubsampler] limits the size of A, B and X. Subsamplers are chained with `+`, and applied
+from left to right.
+
+To write your own, subclass [`BaseSubsampler`][fastabx.BaseSubsampler] and implement `__call__`. This one keeps a random
+subset of the cells:
+
+```python
+import polars as pl
+from fastabx import BaseSubsampler, CellIndices, SizeSubsampler, Task
+
+
+class RandomCells(BaseSubsampler):
+    """Keep at most ``size`` cells."""
+
+    def __init__(self, size: int, seed: int = 0) -> None:
+        self.size = size
+        self.seed = seed
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        keep = pl.int_range(pl.len()).shuffle(self.seed) < self.size
+        return CellIndices(indices.cells.filter(keep), indices.groups)
+
+
+subsampler = RandomCells(10_000) + SizeSubsampler(10)
+task = Task(dataset, on="#phone", by=["speaker"], subsampler=subsampler)
+```
+
+A subsampler receives and returns a [`CellIndices`][fastabx.CellIndices], made of two polars LazyFrames:
+
+- `cells` has one row per cell: its conditions, named as in `Task.cells` (`#phone`, `#phone_b`, `speaker`, ...), and
+  the numbers `group_a`, `group_b` and `group_x` of its three groups of datapoints.
+- `groups` has one row per group: its number `group`, and `index`, the list of its datapoints, as row indices into
+  `Dataset.labels`.
+
+The same group is used by many cells, and it is stored only once. This is what makes subsampling fast, even with
+millions of cells. Change `cells` to choose which cells to keep, and `groups` to choose which datapoints to keep. For
+example, to keep at most `size` datapoints of each speaker in each group, in a task that ignores the speakers:
+
+```python
+class SizePerLabel(BaseSubsampler):
+    """Keep at most ``size`` datapoints for each value of a label, in each group."""
+
+    def __init__(self, labels: pl.Series, size: int, seed: int = 0) -> None:
+        self.labels = labels.alias("label").to_frame().lazy().with_row_index("index")
+        self.size = size
+        self.seed = seed
+
+    def __call__(self, indices: CellIndices) -> CellIndices:
+        groups = (
+            indices.groups.explode("index", empty_as_null=False)
+            .join(self.labels, on="index", how="left", maintain_order="left")
+            .filter(pl.int_range(pl.len()).shuffle(self.seed).over("group", "label") < self.size)
+            .group_by("group", maintain_order=True)
+            .agg("index")
+        )
+        return CellIndices(indices.cells, groups)
+
+    def description(self) -> str:
+        return f"maximal number of datapoints per label: {self.size}"
+
+
+task = Task(dataset, on="#phone", subsampler=SizePerLabel(dataset.labels["speaker"], 5))
+```
+
+`description` is optional: it is the text displayed with the task, by default the name of the class.
+
+A few rules to respect:
+
+- **Keep all the columns**, and keep the numbers in `group` unique.
+- **Leave enough datapoints.** Each group used by a cell needs at least one. Without ACROSS conditions, A needs at least
+  two, since a token is never compared with itself.
+- **Without ACROSS conditions, A and X are the same group.** They have to remain the same: if you change
+  `group_a`, change `group_x` too.
+- **Preserve the order of the rows**, with `maintain_order` in joins and group-bys. Polars does not do it by default, and
+  the same seed would then select different items from one run to the next.
+
+The [`Task`][fastabx.Task] raises an [`InvalidSubsamplingError`][fastabx.InvalidSubsamplingError] if there are not
+enough datapoints or if A and X differ when they should not.
+
+Since a group is shared, its datapoints are the same in all the cells that use it, whether as A, B or X. To
+treat X differently, add new groups to `groups`, with new numbers, and use them in `group_x`.
+
+Subsampling selects cells and datapoints, not individual triplets: for this, use
+[constraints](#constraints-on-triplets).
+
 ## Hand-built triplets
 
 When the triplets you want cannot be expressed as ON, BY and ACROSS conditions, build the cells yourself and

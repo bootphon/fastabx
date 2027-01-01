@@ -18,6 +18,7 @@ __all__ = [
     "InvalidFeatureDtypeError",
     "InvalidFeaturesError",
     "InvalidLevelsError",
+    "InvalidSubsamplingError",
     "LabelReservedNameError",
     "LabelSuffixError",
     "MissingLabelError",
@@ -314,11 +315,9 @@ def is_integer(value: object) -> bool:
     return are_integral({type(value)})
 
 
-def verify_subsampler_params(*sizes: int | None, seed: int) -> None:
-    """Sizes must be ``None`` or integers of at least ``MIN_A_LEN``, and the seed an integer."""
+def verify_subsampler_params(*sizes: int, seed: int) -> None:
+    """Sizes must be integers of at least ``MIN_A_LEN``, and the seed an integer."""
     for size in sizes:
-        if size is None:
-            continue
         if not is_integer(size):
             raise InputTypeError(int, type(size))
         if size < MIN_A_LEN:
@@ -326,6 +325,26 @@ def verify_subsampler_params(*sizes: int | None, seed: int) -> None:
             raise ValueError(msg)
     if not is_integer(seed):
         raise InputTypeError(int, type(seed))
+
+
+class InvalidSubsamplingError(ValueError):
+    """A subsampler returned cells that cannot be scored."""
+
+
+def verify_subsampled_cells(cells: pl.DataFrame, *, is_symmetric: bool) -> None:
+    """Check that the cells still have triplets to score, whatever a custom subsampler did.
+
+    In symmetric cells, scoring drops the diagonal, so A and X must be the same and have at least ``MIN_A_LEN`` items.
+    """
+    for col in CELL_INDEX_COLUMNS:
+        min_len = MIN_A_LEN if is_symmetric and col != "index_b" else 1
+        too_small = (cells[col].list.len().fill_null(0) < min_len).sum()
+        if too_small:
+            msg = f"After subsampling, {too_small} cells have less than {min_len} datapoints in {col!r}"
+            raise InvalidSubsamplingError(msg)
+    if is_symmetric and (cells["index_a"] != cells["index_x"]).any():
+        msg = "After subsampling, A and X must still be the same set in a task without across conditions"
+        raise InvalidSubsamplingError(msg)
 
 
 class InvalidCellError(ValueError):

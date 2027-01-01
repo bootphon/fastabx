@@ -19,7 +19,8 @@ ABXpy stores features alongside "times" arrays. If you want to use the times arr
 See [Slicing features](slicing.md) for more details on how features are sliced.
 
 ABXpy has some additional features that do no exist in fastabx, such as other subsampling methods, Levenshtein
-distance, etc. Please file an issue if you would like to see some of those features implemented in fastabx.
+distance, etc. Some of them can be added with [an extension](extending.md). Please file an issue if you would like to
+see some of those features implemented in fastabx.
 
 ## Libri-Light / ZeroSpeech 2021
 
