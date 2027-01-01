@@ -1,16 +1,15 @@
 """How distances become scores: count the triplets of each group, and reduce the counts to one score per cell."""
 
 import math
-from collections.abc import Callable, Generator
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-import polars as pl
 import torch
 from torch import Tensor
 
 from fastabx.constraints import ConstraintMask, Constraints, InvalidConstraintsError
-from fastabx.engine.pairs import Pairs, list_pairs
+from fastabx.engine.pairs import Pairs
 from fastabx.limits import Limits
 from fastabx.task import Task
 from fastabx.verify import NaNDistanceError, verify_no_nan_distance
@@ -62,6 +61,8 @@ class GroupDistances:
     :param rows: The per-target row counts (``rows[0]`` = na, ``rows[1:]`` = nb per cell).
     :param positions: The position of each cell in the task's ``cells`` DataFrame, so that the scores can be written
         back in the original order.
+    :param index_x: The datapoint index of each X.
+    :param targets: The datapoint index of each target.
     :param mask: The optional constraints of the group, evaluated on its ``(nx, na, sum(nb))`` triplets one block of B
         columns at a time. ``None`` when scoring without constraints.
     """
@@ -69,7 +70,25 @@ class GroupDistances:
     distances: Tensor
     rows: list[int]
     positions: list[int]
+    index_x: Sequence[int]
+    targets: Sequence[int]
     mask: GroupMask | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PairDistances:
+    """The distances of many small groups at once, as a flat list of pairs.
+
+    :param distances: The distance of each pair.
+    :param pairs: The pairs, whose cells are numbered in the order of ``positions``.
+    :param positions: The position of each cell in the task's ``cells`` DataFrame.
+    :param triplets: The number of triplets of each cell.
+    """
+
+    distances: Tensor
+    pairs: Pairs
+    positions: list[int]
+    triplets: Tensor
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,49 +156,62 @@ def masked_contributions(dxa: Tensor, dxb_all: Tensor, mask: Tensor | GroupMask)
     return doubled, valid_counts
 
 
-def paired_contributions(distances: Tensor, pairs: Pairs, num_cells: int) -> Tensor:
-    """Doubled ABX count of each cell, as in :py:func:`grouped_contributions`, for the pairs of many groups at once.
+@dataclass(frozen=True, slots=True)
+class PairRanks:
+    """Where each B falls among the A of its row, once they are sorted by distance to X.
 
-    All the pairs are sorted by row, and by distance within a row. For each B, the A that are closer to X, and those
-    that are at most as far, are then read from the running count of A at both ends of its run of equal distances.
+    The A of all the rows are in a single list, one row after the other. The other positions are bounds in this list:
+    the A that are closer to X than a given B are the ones in ``[start, closer[``.
+
+    :param a: The pair of each A, in the order of the list.
+    :param b: The pair of each B.
+    :param start: Where the A of the row of each B start.
+    :param closer: Where the A that are closer to X than this B stop.
+    :param closer_or_tied: Where the A that are at most as far from X as this B stop.
+    :param stop: Where the A of the row stop.
+    """
+
+    a: Tensor
+    b: Tensor
+    start: Tensor
+    closer: Tensor
+    closer_or_tied: Tensor
+    stop: Tensor
+
+
+def rank_pairs(distances: Tensor, pairs: Pairs) -> PairRanks:
+    """Rank the B of every row among its A.
+
+    All the pairs are sorted by row, and by distance within a row. The ranks are then read from the running count of A,
+    at both ends of each run of equal distances.
     """
     order = distances.argsort(stable=True)
     order = order[pairs.row[order].argsort(stable=True)]
-    distance, row, cell = distances[order], pairs.row[order], pairs.cell[order]
+    distance, row, is_a = distances[order], pairs.row[order], pairs.cell[order] < 0
     new_row = torch.ones_like(row, dtype=torch.bool)
     new_row[1:] = row[1:] != row[:-1]
     new_run = new_row.clone()
     new_run[1:] |= distance[1:] != distance[:-1]
 
     a_up_to = torch.zeros(len(order) + 1, dtype=torch.int64, device=order.device)  # Number of A before each pair.
-    a_up_to[1:] = (cell < 0).cumsum(0)
-    run_starts, row_starts = new_run.nonzero().squeeze(1), new_row.nonzero().squeeze(1)
-    run_ends = torch.cat([run_starts[1:], run_starts.new_tensor([len(order)])])
-    # Runs never straddle two rows, so each one counts from the start of its own row.
-    row_of_run = new_row.cumsum(0)[run_starts] - 1
-    doubled = a_up_to[run_starts] + a_up_to[run_ends] - 2 * a_up_to[row_starts][row_of_run]
-    per_pair = doubled[new_run.cumsum(0) - 1]
-    is_b = cell >= 0
-    return per_pair.new_zeros(num_cells).index_add_(0, cell[is_b], per_pair[is_b])
+    a_up_to[1:] = is_a.cumsum(0)
+    at_b = (~is_a).nonzero().squeeze(1)
+
+    def bounds(is_new: Tensor) -> tuple[Tensor, Tensor]:
+        """Count the A before the first pair, and up to the last one, of the segment of each B."""
+        edges = a_up_to[torch.cat([is_new.nonzero().squeeze(1), at_b.new_tensor([len(order)])])]
+        segment = is_new.cumsum(0)[at_b]
+        return edges[segment - 1], edges[segment]
+
+    (start, stop), (closer, closer_or_tied) = bounds(new_row), bounds(new_run)
+    return PairRanks(order[is_a], order[at_b], start, closer, closer_or_tied, stop)
 
 
-def count_small_groups(
-    task: Task, groups: pl.DataFrame, distances_of: Callable[[Pairs], Tensor]
-) -> Generator[CellCounts, None, None]:
-    """Count the triplets of small groups many at a time, about ``Limits.pairs_chunk`` pairs after the other.
-
-    :param task: The task the groups come from.
-    :param groups: Some rows of :py:func:`find_groups`.
-    :param distances_of: Returns a new tensor with the distance of each of the given pairs.
-    """
-    chunk_ids = (groups["pairs"].cum_sum() - 1) // Limits.pairs_chunk
-    for chunk in groups.with_columns(__chunk=chunk_ids).partition_by("__chunk", maintain_order=True):
-        pairs, triplets = list_pairs(chunk, task.dataset.accessor, is_symmetric=task.is_symmetric)
-        distances = distances_of(pairs)
-        verify_no_nan_distance(distances)
-        distances.masked_fill_(pairs.self_pair, float("inf"))
-        positions = chunk["__pos"].explode(empty_as_null=False).to_list()
-        yield CellCounts(positions, paired_contributions(distances, pairs, len(positions)), triplets)
+def paired_contributions(distances: Tensor, pairs: Pairs, num_cells: int) -> Tensor:
+    """Doubled ABX count of each cell, as in :py:func:`grouped_contributions`, for the pairs of many groups at once."""
+    ranks = rank_pairs(distances, pairs)
+    doubled = ranks.closer + ranks.closer_or_tied - 2 * ranks.start
+    return doubled.new_zeros(num_cells).index_add_(0, pairs.cell[ranks.b], doubled)
 
 
 class GroupReducer:
@@ -207,13 +239,18 @@ class GroupReducer:
         self._any_nan: Tensor | None = None
         self._flush_cols = Limits.reduction_flush_cols
 
-    def add(self, group: GroupDistances | CellCounts) -> None:
+    def add(self, group: GroupDistances | PairDistances) -> None:
         """Register a group: keep its per-B counts, record per-cell metadata, flush if full.
 
-        :param group: The group's distances, which are modified in place, or cells that are already counted.
+        The small groups that are listed together are numerous enough to be reduced right away.
+
+        :param group: The distances of a group, or of many small ones. They are modified in place.
         """
-        if isinstance(group, CellCounts):
-            self.add_counts(group)
+        if isinstance(group, PairDistances):
+            verify_no_nan_distance(group.distances)
+            group.distances.masked_fill_(group.pairs.self_pair, float("inf"))
+            doubled = paired_contributions(group.distances, group.pairs, len(group.positions))
+            self.add_counts(CellCounts(group.positions, doubled, group.triplets))
             return
         if self.constrained and group.mask is None:
             raise InvalidConstraintsError

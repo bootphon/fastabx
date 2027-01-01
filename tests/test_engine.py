@@ -19,7 +19,7 @@ from fastabx import Batch, Dataset, InMemoryAccessor, Subsampler, Task
 from fastabx.accessor import ArrayLike
 from fastabx.constraints import constraints_all_different
 from fastabx.distance import DistanceName, IdenticalDistanceDimensionError, abx_on_cell, distance_function
-from fastabx.engine.distances import gathered_distances, matrix_distances, score_small_groups
+from fastabx.engine.distances import compare_small_groups, gathered_distances, matrix_distances
 from fastabx.engine.plan import find_groups, share_groups, split_groups
 from fastabx.limits import Limits, Strategy
 from fastabx.score import score_task
@@ -171,7 +171,7 @@ def test_empty_task_yields_nothing() -> None:
     distance = distance_function("euclidean")
     small, others = split_groups(task, distance)
     clusters, single = share_groups(task, others)
-    assert list(score_small_groups(task, small, distance, alignment=dtw_batch)) == []
+    assert list(compare_small_groups(task, small, distance, alignment=dtw_batch)) == []
     assert list(matrix_distances(task, clusters, distance, alignment=dtw_batch)) == []
     assert list(gathered_distances(task, single, distance, alignment=dtw_batch)) == []
     assert score_task(task, distance, alignment=dtw_batch) == ([], [])

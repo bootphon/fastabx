@@ -23,7 +23,24 @@ from fastabx.loading import (
     TimesArrayFrontiersError,
 )
 from fastabx.pooling import PooledDataset, PoolingName, pool_dataset
-from fastabx.score import CollapseError, EmptyScoreError, Score
+from fastabx.score import (
+    BootstrapGroupsError,
+    BootstrapScore,
+    CollapseError,
+    EmptyScoreError,
+    Score,
+    SymmetricCollapseError,
+)
+from fastabx.stats import (
+    InvalidDesignError,
+    InvalidResampleError,
+    InvalidUnitError,
+    MismatchedScoresError,
+    NestedBootstrapWarning,
+    bootstrap,
+    crossed_mean,
+    estimate_mean,
+)
 from fastabx.subsample import AcrossGroupSubsampler, BaseSubsampler, SizeSubsampler, Subsampler
 from fastabx.task import Task
 from fastabx.verify import (
@@ -55,6 +72,8 @@ __all__ = [
     "AlignmentName",
     "BaseSubsampler",
     "Batch",
+    "BootstrapGroupsError",
+    "BootstrapScore",
     "Cell",
     "CellIndices",
     "CollapseError",
@@ -76,19 +95,24 @@ __all__ = [
     "InvalidCellError",
     "InvalidConstraintsError",
     "InvalidDatasetError",
+    "InvalidDesignError",
     "InvalidEnvironmentVariableError",
     "InvalidFeatureDtypeError",
     "InvalidFeaturesError",
     "InvalidItemFileError",
     "InvalidLevelsError",
+    "InvalidResampleError",
     "InvalidSpeakerOrContextError",
     "InvalidSubsamplingError",
     "InvalidTimesError",
+    "InvalidUnitError",
     "LabelReservedNameError",
     "LabelSuffixError",
+    "MismatchedScoresError",
     "MissingLabelError",
     "MissingMaxXAcrossError",
     "NaNDistanceError",
+    "NestedBootstrapWarning",
     "NonContiguousIndicesError",
     "NonFiniteError",
     "PooledDataset",
@@ -97,12 +121,16 @@ __all__ = [
     "Score",
     "SizeSubsampler",
     "Subsampler",
+    "SymmetricCollapseError",
     "Task",
     "TimesArrayDimensionError",
     "TimesArrayFrontiersError",
     "UnknownConditionError",
     "abx_on_cell",
+    "bootstrap",
     "constraints_all_different",
+    "crossed_mean",
+    "estimate_mean",
     "pool_dataset",
     "zerospeech_abx",
 ]

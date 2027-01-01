@@ -96,6 +96,11 @@ class Limits:
     # the whole task. Beyond that, each block of triplets evaluates the constraints on the combinations it contains.
     max_constraint_table: int = 2**22
 
+    # --- Bootstrap ---
+
+    # Number of elements of the intermediate results when counting or collapsing the bootstrap replicates.
+    bootstrap_chunk_elems = Tunable(2**24)
+
 
 class Strategy:
     """What decides how the distances of a group are computed, read as ``Strategy.<name>``. A namespace too.

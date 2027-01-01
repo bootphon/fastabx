@@ -15,6 +15,7 @@ from fastabx.limits import InvalidEnvironmentVariableError, Limits, Tunable
         ("max_score_chunk_rows", 8192),
         ("gather_chunk_rows", 8192),
         ("reduction_flush_cols", 262144),
+        ("bootstrap_chunk_elems", 2**24),
     ],
 )
 def test_tunable_limits_are_read_lazily(monkeypatch: pytest.MonkeyPatch, name: str, default: int) -> None:

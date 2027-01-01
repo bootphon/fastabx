@@ -58,6 +58,33 @@ See [Subsampling](#subsampling) to subsample the cells in another way.
 
 See [Alignment](#alignment) to change how sequences spanning several frames are compared.
 
+::: fastabx.BootstrapScore
+    options:
+      members:
+        - replicates
+
+See [Bootstrap](advanced/bootstrap.md) for how to use it and what it does and does not measure.
+
+### Statistics
+
+See [Statistics](advanced/statistics.md) and [Bootstrap](advanced/bootstrap.md).
+
+::: fastabx.estimate_mean
+    options:
+      heading_level: 4
+
+::: fastabx.crossed_mean
+    options:
+      heading_level: 4
+
+::: fastabx.bootstrap
+    options:
+      heading_level: 4
+
+::: fastabx.NestedBootstrapWarning
+    options:
+      heading_level: 4
+
 ## Advanced
 
 ### Pooling
@@ -231,6 +258,8 @@ have memory to spare and the cells are small.
 - `FASTABX_REDUCTION_FLUSH_COLS` (default 262144): Number of accumulated columns after which the
   per-cell reduction is flushed. Larger values amortise the reduction over more cells, at the cost of
   keeping more intermediate counts around.
+- `FASTABX_BOOTSTRAP_CHUNK_ELEMS` (default 16777216): Maximum number of elements of the intermediate results when
+  counting or collapsing the bootstrap replicates. Turn down if a bootstrap runs out of memory.
 
 ## Exceptions
 
@@ -284,10 +313,16 @@ have memory to spare and the cells are small.
       show_root_toc_entry: false
       heading_level: 4
       members:
+        - BootstrapGroupsError
         - CollapseError
         - EmptyScoreError
         - IdenticalDistanceDimensionError
         - InvalidLevelsError
+        - InvalidResampleError
+        - InvalidDesignError
+        - InvalidUnitError
+        - MismatchedScoresError
+        - SymmetricCollapseError
         - NaNDistanceError
         - InvalidConstraintsError
 

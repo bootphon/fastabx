@@ -83,4 +83,4 @@ def test_group_reducer_constrained_without_mask_raises() -> None:
 
     reducer = GroupReducer(num_cells=1, is_symmetric=False, constrained=True)
     with pytest.raises(InvalidConstraintsError):
-        reducer.add(GroupDistances(torch.zeros(2, 3), rows=[2, 1], positions=[0]))
+        reducer.add(GroupDistances(torch.zeros(2, 3), rows=[2, 1], positions=[0], index_x=[0, 1], targets=[2, 3, 4]))

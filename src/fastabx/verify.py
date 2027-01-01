@@ -327,6 +327,16 @@ def verify_subsampler_params(*sizes: int, seed: int) -> None:
         raise InputTypeError(int, type(seed))
 
 
+def verify_bootstrap_params(n_replicates: int, *, seed: int) -> None:
+    """The number of replicates must be a positive integer, and the seed a non-negative one."""
+    for name, value, lowest in (("n_replicates", n_replicates, 1), ("seed", seed, 0)):
+        if not is_integer(value):
+            raise InputTypeError(int, type(value))
+        if value < lowest:
+            msg = f"{name} must be at least {lowest}, not {value}"
+            raise ValueError(msg)
+
+
 class InvalidSubsamplingError(ValueError):
     """A subsampler returned cells that cannot be scored."""
 

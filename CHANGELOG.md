@@ -10,6 +10,16 @@ Releases up to and including 0.8.0 predate this file and are documented at
 
 ### Added
 
+- Bootstrap: `BootstrapScore` is a `Score` that also resamples the tokens of every cell, reusing the distance
+  computations of the point estimate. `fastabx.bootstrap` averages the replicates, down to one score per
+  group or to a single score, and can also resample categories (speakers, contexts, phones) without rescoring.
+- `fastabx.estimate_mean` gives the mean error rate of a group of models, or its difference with a baseline group,
+  with the unbiased estimator of its variance over speakers and models, as in Schatz et al. (2021, PNAS). The models
+  of the two groups can be independent or paired. `fastabx.crossed_mean` does the same for any table with a
+  fully crossed design.
+- `Score.details(symmetric=True)` merges the (a, b) and (b, a) cells of each contrast before collapsing.
+- `Score` records the `on`, `by` and `across` conditions of its task.
+- `FASTABX_BOOTSTRAP_CHUNK_ELEMS` bounds the intermediate results of the bootstrap.
 - `FASTABX_MAX_LATTICE_ELEMENTS` bounds the frame-level distance lattice built at once, splitting both the X and the
   target side of a group.
 - `scripts/benchmark.py` measures the runtime, peak memory and score of synthetic scoring and loading workloads.

@@ -14,6 +14,7 @@ import griffe
 PAGE_TITLES = {
     "items": "Item files",
     "item-downloads": "Download an item file",
+    "statistical-tests": "Testing",
 }
 ROLE = re.compile(r":(?:py:)?(?P<kind>class|func|meth|doc|ref):`(?P<target>[^`]+)`")
 DIRECTIVE = re.compile(r"^(?P<indent>\s*)\.\. (?P<kind>note|warning)::\s*$", re.MULTILINE)

@@ -1,6 +1,6 @@
 """How the distances of the groups are obtained: compare their sequences in one of three ways."""
 
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass
 from itertools import chain
 
@@ -19,14 +19,8 @@ from fastabx.distance import (
     distance_matrix,
     paired_distance_function,
 )
-from fastabx.engine.count import (
-    CellCounts,
-    GroupDistances,
-    GroupMask,
-    constraint_mask,
-    count_small_groups,
-)
-from fastabx.engine.pairs import Pairs, flatten
+from fastabx.engine.count import GroupDistances, GroupMask, PairDistances, constraint_mask
+from fastabx.engine.pairs import Pairs, flatten, list_pairs
 from fastabx.engine.plan import (
     GROUP_COLUMNS,
     chunk_shape,
@@ -214,9 +208,25 @@ def paired_distances(
     return out
 
 
-def score_small_groups(
+def list_small_groups(
+    task: Task, groups: pl.DataFrame, distances_of: Callable[[Pairs], Tensor]
+) -> Generator[PairDistances, None, None]:
+    """List the pairs of small groups with their distances, about ``Limits.pairs_chunk`` pairs after the other.
+
+    :param task: The task the groups come from.
+    :param groups: Some rows of :py:func:`find_groups`.
+    :param distances_of: Returns a new tensor with the distance of each of the given pairs.
+    """
+    chunk_ids = (groups["pairs"].cum_sum() - 1) // Limits.pairs_chunk
+    for chunk in groups.with_columns(__chunk=chunk_ids).partition_by("__chunk", maintain_order=True):
+        pairs, triplets = list_pairs(chunk, task.dataset.accessor, is_symmetric=task.is_symmetric)
+        positions = chunk["__pos"].explode(empty_as_null=False).to_list()
+        yield PairDistances(distances_of(pairs), pairs, positions, triplets)
+
+
+def compare_small_groups(
     task: Task, groups: pl.DataFrame, distance: Distance, *, alignment: Alignment
-) -> Generator[CellCounts, None, None]:
+) -> Generator[PairDistances, None, None]:
     """Compare the pairs of small groups one by one, many at a time.
 
     :param task: The task the groups come from.
@@ -242,7 +252,7 @@ def score_small_groups(
     def distances_of(pairs: Pairs) -> Tensor:
         return paired_distances(accessor, pairs, paired_distance, alignment=alignment, inverse_norms=inverse_norms)
 
-    yield from count_small_groups(task, groups, distances_of)
+    yield from list_small_groups(task, groups, distances_of)
 
 
 def describe_group(distances: Tensor, group: dict[str, list], constraints: ConstraintMask | None) -> GroupDistances:
@@ -254,7 +264,8 @@ def describe_group(distances: Tensor, group: dict[str, list], constraints: Const
             for indices in (group["index_x"], group["index_a"], group["targets"][na:])
         )
         mask = GroupMask(constraints, x, a, b)
-    return GroupDistances(distances, [na, *map(len, group["index_b"])], group["__pos"], mask)
+    rows = [na, *map(len, group["index_b"])]
+    return GroupDistances(distances, rows, group["__pos"], group["index_x"], group["targets"], mask)
 
 
 def matrix_distances(
@@ -264,8 +275,8 @@ def matrix_distances(
     *,
     alignment: Alignment,
     constraints: ConstraintMask | None = None,
-) -> Generator[GroupDistances | CellCounts, None, None]:
-    """Compute one matrix per cluster of groups, and yield the part of each group, or the counts of all their cells.
+) -> Generator[GroupDistances | PairDistances, None, None]:
+    """Compute one matrix per cluster of groups, and yield the part of each group, or the list of all their pairs.
 
     :param task: The task the groups come from.
     :param groups: Groups with their cluster, from :py:func:`share_groups`.
@@ -288,7 +299,7 @@ def matrix_distances(
             matrix, *(torch.tensor(i, dtype=torch.int64, device=matrix.device) for i in (x, targets))
         )
         if cluster["pairs"].sum() <= max_pairs * len(cluster):
-            yield from count_small_groups(task, cluster, lookup.pairs)
+            yield from list_small_groups(task, cluster, lookup.pairs)
             continue
         described = cluster.select(GROUP_COLUMNS).iter_rows(named=True)
         for group, distances in zip(described, lookup.groups(cluster["index_x"], cluster["targets"]), strict=True):
@@ -346,7 +357,7 @@ def gathered_distances(
 
 def score_groups(
     task: Task, distance: Distance, *, alignment: Alignment, constraints: Constraints | None = None
-) -> Iterator[GroupDistances | CellCounts]:
+) -> Iterator[GroupDistances | PairDistances]:
     """Compare the datapoints of every cell of a task, each group in the way that should be the fastest.
 
     The work is planned right away, and the distances are computed when iterating.
@@ -355,14 +366,14 @@ def score_groups(
     :param distance: The distance function to use.
     :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
     :param constraints: The constraints that restrict the triplets, if any.
-    :returns: The distances of each group or the counts of its cells, to give to :py:class:`GroupReducer`. Each cell of
-        the task is in exactly one of them.
+    :returns: The distances of each group or of many small ones, to give to :py:class:`GroupReducer`. Each cell of the
+        task is in exactly one of them.
     """
     small, others = split_groups(task, distance, constraints=constraints)
     clusters, single = share_groups(task, others)
     mask = constraint_mask(task, constraints)
     return chain(
-        score_small_groups(task, small, distance, alignment=alignment),
+        compare_small_groups(task, small, distance, alignment=alignment),
         matrix_distances(task, clusters, distance, alignment=alignment, constraints=mask),
         gathered_distances(task, single, distance, alignment=alignment, constraints=mask),
     )

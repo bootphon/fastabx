@@ -10,7 +10,7 @@ from torchdtw import dtw_batch
 
 from fastabx import Dataset, Task
 from fastabx.distance import abx_on_cell, distance_function
-from fastabx.engine.distances import score_small_groups
+from fastabx.engine.distances import compare_small_groups
 from fastabx.engine.plan import (
     count_unique,
     find_groups,
@@ -45,7 +45,7 @@ def test_pairs_are_not_listed_with_a_custom_distance_or_constraints(
     assert len(split_groups(task, distance_function("euclidean"), constraints=[])[0]) == 0
     small, _ = split_groups(task, distance_function("euclidean"))
     assert len(small) > 0
-    assert list(score_small_groups(task, small, custom, alignment=dtw_batch)) == []
+    assert list(compare_small_groups(task, small, custom, alignment=dtw_batch)) == []
 
 
 def test_pair_blocks_respect_every_bound(monkeypatch: pytest.MonkeyPatch) -> None:

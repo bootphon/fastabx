@@ -66,6 +66,8 @@ If you use fastabx in your work, please cite it:
     - [With constraints](examples/constraints.md): filtering the triplets inside each cell.
     - [Interactive demo](https://colab.research.google.com/github/bootphon/fastabx/blob/main/notebooks/demo.ipynb): run fastabx in your browser with Google Colab.
 - Advanced
+    - [Statistics](advanced/statistics.md): the variance of a score over speakers and models, and comparisons of groups of models.
+    - [Bootstrap](advanced/bootstrap.md): confidence intervals, by resampling the tokens or the speakers.
     - [Coming from other libraries](advanced/comparison.md): differences with ABXpy and Libri-Light / ZeroSpeech 2021.
     - [Slicing features](advanced/slicing.md): how the onset and offset of a token are turned into a range of frames.
     - [Performance and memory](advanced/performance.md): what is allocated, and how to make it fit.
