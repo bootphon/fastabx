@@ -173,28 +173,11 @@ Type alias for `Iterable[pl.Expr]`. See [With constraints](examples/constraints.
 
 ## Environment variables
 
-### Behaviour
-
 - `FASTABX_WITH_LIBRILIGHT_BUG`{ #librilight-bug }: If set to 1, changes the behaviour of
   [`Dataset.from_item`][fastabx.Dataset.from_item] to match Libri-Light. Every feature will now be one frame shorter.
   This should be set only if you want to replicate previous results obtained with Libri-Light / ZeroSpeech 2021. See
   [Slicing features](advanced/slicing.md) for more details on how features are sliced.
 - `TQDM_DISABLE`: If set, every fastabx progress bar is hidden, overriding `progress` arguments and `--quiet` flags.
-
-### Performance tuning { #perf-env }
-
-The variables below bound the size of intermediate chunks in the scoring engine (gathers, padded batches,
-distance results, triplet comparisons, constraints and reductions).
-Normal usage should not require changing them: lower them if the scoring runs out of memory, raise them if you
-have memory to spare and the cells are small.
-
-- `FASTABX_MAX_SCORE_CHUNK_ROWS` (default 8192): Maximum number of rows compared at once when scoring a
-  group of cells. Turn down if you have an out-of-memory error.
-- `FASTABX_GATHER_CHUNK_ROWS` (default 8192): Maximum number of rows gathered and padded in a single
-  batched read from the [`InMemoryAccessor`][fastabx.InMemoryAccessor].
-- `FASTABX_REDUCTION_FLUSH_COLS` (default 262144): Number of accumulated columns after which the
-  per-cell reduction is flushed. Larger values amortise the reduction over more cells, at the cost of
-  keeping more intermediate counts around.
 
 ## Exceptions
 
@@ -273,4 +256,3 @@ have memory to spare and the cells are small.
       show_root_toc_entry: false
       heading_level: 4
       members:
-        - InvalidEnvironmentVariableError

@@ -1,56 +1,13 @@
 """Various utilities."""
 
-import json
 import os
 import queue
 import threading
-from collections.abc import Generator, Iterable, Mapping
+from collections.abc import Generator, Iterable
 
 import torch
 
-__all__ = ["InvalidEnvironmentVariableError"]
-
-type JSONScalar = str | int | float | bool | None
-type JSONValue = JSONScalar | list[JSONValue] | Mapping[str, JSONValue]
-
-
-class InvalidEnvironmentVariableError(ValueError):
-    """A ``FASTABX_*`` environment variable does not hold the kind of value it expects."""
-
-    def __init__(self, name: str, value: str) -> None:
-        super().__init__(
-            f"The environment variable {name} must be a positive integer, but it is set to {value!r}. "
-            f"Unset it to go back to the default."
-        )
-
-
-def positive_int_from_env(name: str, default: int) -> int:
-    """Read a positive integer from the environment, falling back to ``default`` when it is unset."""
-    value = os.getenv(name)
-    if value is None:
-        return default
-    try:
-        parsed = int(value)
-    except ValueError:
-        raise InvalidEnvironmentVariableError(name, value) from None
-    if parsed < 1:
-        raise InvalidEnvironmentVariableError(name, value)
-    return parsed
-
-
-def max_score_chunk_rows() -> int:
-    """Maximum number of rows compared at once when scoring a group of cells."""
-    return positive_int_from_env("FASTABX_MAX_SCORE_CHUNK_ROWS", 8192)
-
-
-def gather_chunk_rows() -> int:
-    """Maximum number of rows gathered and padded in a single batched read from the accessor."""
-    return positive_int_from_env("FASTABX_GATHER_CHUNK_ROWS", 8192)
-
-
-def reduction_flush_cols() -> int:
-    """Accumulated columns after which the per-cell reduction is flushed."""
-    return positive_int_from_env("FASTABX_REDUCTION_FLUSH_COLS", 262144)
+__all__ = []
 
 
 def resolve_device(device: str | torch.device | None) -> torch.device:
@@ -75,16 +32,6 @@ def display_name(value: object) -> str:
     if isinstance(value, str):
         return value
     return getattr(value, "__name__", type(value).__name__)
-
-
-def print_fastabx_output(score: float, output: str = "text", **kwargs: JSONValue) -> None:
-    """Help function to format fastabx CLI output."""
-    match output:
-        case "json":
-            formatted = json.dumps(kwargs | {"score": score})
-        case _:
-            formatted = f"ABX error rate: {score:.3%}"
-    print(formatted)
 
 
 def prefetch[T](iterable: Iterable[T], maxsize: int = 1) -> Generator[T, None, None]:

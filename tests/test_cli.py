@@ -9,8 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from fastabx.__main__ import build_parser, main
-from fastabx.utils import print_fastabx_output
+from fastabx.__main__ import build_parser, main, print_fastabx_output
 
 
 def test_cli_version() -> None:

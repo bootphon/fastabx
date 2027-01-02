@@ -1,4 +1,4 @@
-"""Tests for loading item files, times, and the frames of the items (``fastabx.dataset``)."""
+"""Tests for ``fastabx.loading``: item files, times, and the frames of the items."""
 
 import json
 from decimal import Decimal
@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 import torch
 
-from fastabx.dataset import (
+from fastabx.loading import (
     EmptyFeaturesError,
     FeaturesSizeError,
     FrequencyTypeError,
@@ -80,8 +80,6 @@ def test_item_frontiers_basic() -> None:
 
 
 def test_librilight_bug_changes_frontiers(monkeypatch: pytest.MonkeyPatch) -> None:
-    from fastabx.dataset import item_frontiers
-
     df = pl.DataFrame(
         {
             "onset": [Decimal("0.1")],

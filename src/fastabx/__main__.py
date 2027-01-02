@@ -2,13 +2,17 @@
 
 import argparse
 import importlib.metadata
+import json
 from argparse import ArgumentDefaultsHelpFormatter
+from collections.abc import Mapping
 
-from fastabx.dataset import decimal_frequency
 from fastabx.distance import BUILTIN_DISTANCES
-from fastabx.utils import print_fastabx_output
+from fastabx.loading import decimal_frequency
 from fastabx.verify import MIN_A_LEN
 from fastabx.zerospeech import zerospeech_abx
+
+type JSONScalar = str | int | float | bool | None
+type JSONValue = JSONScalar | list[JSONValue] | Mapping[str, JSONValue]
 
 
 def subsample_size(value: str) -> int:
@@ -91,6 +95,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hide the progress bars shown while building the dataset and scoring the cells",
     )
     return parser
+
+
+def print_fastabx_output(score: float, output: str = "text", **kwargs: JSONValue) -> None:
+    """Help function to format fastabx CLI output."""
+    match output:
+        case "json":
+            formatted = json.dumps(kwargs | {"score": score})
+        case _:
+            formatted = f"ABX error rate: {score:.3%}"
+    print(formatted)
 
 
 def main() -> None:

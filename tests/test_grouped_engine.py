@@ -1,14 +1,9 @@
 """Equivalence and invariance tests for the grouped scoring engine (``fastabx.group``)."""
 
 import gc
-import json
-import os
-import subprocess
-import sys
 import threading
 import time
 from collections.abc import Iterable
-from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -17,7 +12,7 @@ import torch
 from torch.testing import assert_close
 from torchdtw import dtw_batch
 
-from fastabx import Dataset, InMemoryAccessor, Task
+from fastabx import Dataset, InMemoryAccessor, Score, Task
 from fastabx.constraints import constraints_all_different
 from fastabx.distance import (
     DistanceName,
@@ -28,6 +23,7 @@ from fastabx.distance import (
     unit_frames,
 )
 from fastabx.group import GroupReducer, group_cells, grouped_contributions, reader
+from fastabx.limits import Limits
 from fastabx.score import score_task
 from fastabx.utils import prefetch
 
@@ -119,7 +115,7 @@ def test_max_score_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> Non
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     baseline_scores, baseline_sizes = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
-    monkeypatch.setenv("FASTABX_MAX_SCORE_CHUNK_ROWS", "4")
+    monkeypatch.setattr(Limits, "max_score_chunk_rows", 4)
     chunked_scores, chunked_sizes = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     assert baseline_scores == chunked_scores
     assert baseline_sizes == chunked_sizes
@@ -129,7 +125,7 @@ def test_gather_chunk_rows_invariance(monkeypatch: pytest.MonkeyPatch) -> None:
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     baseline_scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
-    monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", "4")
+    monkeypatch.setattr(Limits, "gather_chunk_rows", 4)
     chunked_scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     assert baseline_scores == chunked_scores
 
@@ -138,7 +134,7 @@ def test_reduction_flush_cols_invariance(monkeypatch: pytest.MonkeyPatch) -> Non
     dataset = _dataset_for_distance("euclidean")
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     baseline_scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
-    monkeypatch.setenv("FASTABX_REDUCTION_FLUSH_COLS", "2")
+    monkeypatch.setattr(Limits, "reduction_flush_cols", 2)
     flushed_scores, _ = score_task(task, distance_function("euclidean"), alignment=dtw_batch)
     for a, b in zip(baseline_scores, flushed_scores, strict=True):
         assert_close(a, b, atol=1e-6, rtol=0)
@@ -304,31 +300,15 @@ def test_prefetch_full_consumption_joins_thread() -> None:
     assert threading.active_count() == before
 
 
-def test_env_var_chunking_invariance_via_subprocess(tmp_path: Path) -> None:
-    """End-to-end check that the FASTABX_* chunk env vars don't change the final score."""
-    script = tmp_path / "run.py"
-    script.write_text(
-        "import numpy as np, json, sys\n"
-        "from fastabx import Dataset, Task, Score\n"
-        "rng = np.random.default_rng(0)\n"
-        "features = rng.standard_normal((24, 4)).astype('float32')\n"
-        "labels = {'phone': ['a','b','c']*8, 'speaker': ['s1']*12 + ['s2']*12, 'context': ['c1','c2']*12}\n"
-        "ds = Dataset.from_numpy(features, labels)\n"
-        "task = Task(ds, on='phone', by=['context'], across=['speaker'])\n"
-        "score = Score(task, 'euclidean')\n"
-        "print(json.dumps(sorted(s for s in score.cells['score'].to_list() if s is not None)))\n"
-    )
-    env_base = {**os.environ, "TQDM_DISABLE": "1"}
-    baseline = subprocess.check_output([sys.executable, str(script)], env=env_base, text=True)
-    env_tiny = {
-        **env_base,
-        "FASTABX_MAX_SCORE_CHUNK_ROWS": "2",
-        "FASTABX_GATHER_CHUNK_ROWS": "2",
-        "FASTABX_REDUCTION_FLUSH_COLS": "2",
-    }
-    chunked = subprocess.check_output([sys.executable, str(script)], env=env_tiny, text=True)
-    # The chunk env vars must be a no-op on the output, exactly.
-    assert json.loads(baseline) == json.loads(chunked)
+def test_limits_do_not_change_the_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end check, with all the limits overridden at once. The scores are exactly the same."""
+    features = np.random.default_rng(0).standard_normal((24, 4)).astype("float32")
+    labels = {"phone": ["a", "b", "c"] * 8, "speaker": ["s1"] * 12 + ["s2"] * 12, "context": ["c1", "c2"] * 12}
+    task = Task(Dataset.from_numpy(features, labels), on="phone", by=["context"], across=["speaker"])
+    baseline = Score(task, "euclidean", progress=False)
+    for name in ("max_score_chunk_rows", "gather_chunk_rows", "reduction_flush_cols"):
+        monkeypatch.setattr(Limits, name, 2)
+    assert Score(task, "euclidean", progress=False).cells.equals(baseline.cells)
 
 
 def _sequence_dataset(distance: DistanceName, device: torch.device) -> Dataset:

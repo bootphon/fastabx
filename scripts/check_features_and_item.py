@@ -11,7 +11,8 @@ from pathlib import Path
 import polars as pl
 import torch
 
-from fastabx.dataset import Dataset, find_all_files, item_frontiers, read_labels
+from fastabx.dataset import Dataset
+from fastabx.loading import find_all_files, item_frontiers, read_labels
 
 
 def dummy_dataset_from_item(item: str | Path, frequency: int | str | Decimal) -> Dataset:

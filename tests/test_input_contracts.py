@@ -31,8 +31,8 @@ from fastabx import (
     pool_dataset,
 )
 from fastabx.alignment import alignment_function
-from fastabx.dataset import decimal_frequency, load_data_from_item, load_data_from_item_with_times
 from fastabx.distance import distance_function, euclidean_distance
+from fastabx.loading import decimal_frequency, load_data_from_item, load_data_from_item_with_times
 from tests.conftest import in_memory
 
 

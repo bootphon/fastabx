@@ -30,14 +30,6 @@ the cost of a comparison is a frame-level lattice: comparing `n` sequences of at
 against `m` sequences of at most `t` frames allocates `n × m × s × t` floats, which an
 [alignment](../api.md#alignment) then reduces to one distance per pair.
 
-That product may lead to running out of memory. It is bounded by the environment variables described in
-[Performance tuning](../api.md#perf-env):
-
-- `FASTABX_MAX_SCORE_CHUNK_ROWS` caps how many sequences are compared against the group's X at once.
-  Lower it first on an out-of-memory error.
-- `FASTABX_GATHER_CHUNK_ROWS` caps how many rows are gathered and padded in one read.
-- `FASTABX_REDUCTION_FLUSH_COLS` caps how many reduced contribution columns are retained before a flush.
-
 ## What dominates the runtime
 
 Three quantities, in decreasing order of how often they matter:

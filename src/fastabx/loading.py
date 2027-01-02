@@ -1,0 +1,305 @@
+"""Load the features of the items listed in an item file."""
+
+from collections.abc import Callable, Mapping
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+import polars as pl
+import torch
+from tqdm import tqdm
+
+from fastabx.utils import hide_progress, with_librilight_bug
+from fastabx.verify import EmptyDatasetError, verify_feature_shape
+
+__all__ = [
+    "EmptyFeaturesError",
+    "FeaturesSizeError",
+    "FrequencyTypeError",
+    "InvalidItemFileError",
+    "InvalidTimesError",
+    "NonFiniteError",
+    "TimesArrayDimensionError",
+    "TimesArrayFrontiersError",
+]
+
+
+def find_all_files(root: str | Path, extension: str) -> dict[str, Path]:
+    """Recursively find all files with the given `extension` in `root`."""
+    r = Path(root)
+    return dict(sorted((p.relative_to(r).as_posix().removesuffix(extension), p) for p in r.rglob(f"*{extension}")))
+
+
+class InvalidItemFileError(Exception):
+    """The item file is invalid."""
+
+
+def read_labels(item: str | Path, file_col: str, onset_col: str, offset_col: str) -> pl.DataFrame:
+    """Return the labels from the path to the item file."""
+    match ext := Path(item).suffix:
+        case ".item":
+            df = pl.read_csv(item, separator=" ", infer_schema=False)
+        case ".csv":
+            df = pl.read_csv(item, infer_schema=False)
+        case ".jsonl" | ".ndjson":
+            schema_overrides = {file_col: pl.String, onset_col: pl.String, offset_col: pl.String}
+            df = pl.read_ndjson(item, schema_overrides=schema_overrides)
+        case _:
+            msg = f"File extension {ext} is not supported. Supported extensions are .item, .csv, .jsonl, .ndjson."
+            raise InvalidItemFileError(msg)
+    if df.is_empty():
+        raise EmptyDatasetError
+    if missing := {file_col, onset_col, offset_col} - set(df.columns):
+        msg = f"Item metadata is missing required columns: {sorted(missing)}"
+        raise InvalidItemFileError(msg)
+    return df.with_columns(
+        df[onset_col].str.to_decimal(inference_length=len(df)),
+        df[offset_col].str.to_decimal(inference_length=len(df)),
+    )
+
+
+class FrequencyTypeError(TypeError):
+    """If frequency is of a type that can lead to floating-point unexpected behavior."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "`frequency` is getting converted to Decimal. To avoid floating point errors, it should be "
+            "an int, str, or Decimal. In particular, we don't allow `frequency` to be a float but not an int."
+        )
+
+
+def decimal_frequency(frequency: int | str | Decimal) -> Decimal:
+    """Convert frequency to a Decimal."""
+    if isinstance(frequency, (int, str, Decimal)) and not isinstance(frequency, bool):
+        try:
+            value = Decimal(str(frequency))
+        except InvalidOperation:
+            msg = "frequency must be a positive finite decimal"
+            raise ValueError(msg) from None
+        if not value.is_finite() or value <= 0:
+            msg = "frequency must be positive and finite"
+            raise ValueError(msg)
+        return value
+    raise FrequencyTypeError
+
+
+def item_frontiers(
+    frequency: int | str | Decimal,
+    onset_col: str,
+    offset_col: str,
+) -> tuple[pl.Expr, pl.Expr, pl.Expr, pl.Expr]:
+    """Frontiers [start, end[ in the input features and in the concatenated ones."""
+    frequency = decimal_frequency(frequency)
+    start = (pl.col(onset_col) * frequency - Decimal("0.5")).ceil().cast(pl.Int64).alias("start")
+    end = (pl.col(offset_col) * frequency - Decimal("0.5")).floor().cast(pl.Int64).alias("end")
+    if not with_librilight_bug():
+        end += 1
+    length = (end - start).alias("length")
+    right = length.cum_sum().alias("right")
+    left = length.cum_sum().shift(1).fill_null(0).alias("left")
+    return start, end, left, right
+
+
+class FeaturesSizeError(ValueError):
+    """To raise if the features size is not correct."""
+
+    def __init__(self, fileid: str, start: int, end: int, actual: int) -> None:
+        super().__init__(
+            f"Input features length is not correct for file {fileid}. It has a length {actual}, "
+            f"but we are slicing between [{start}, {end}[.\n"
+            f"The most common reason for this is that there is one frame missing in the features, because "
+            f"of how the convolutional layers are defined in your model and because the phoneme under consideration "
+            f"is at the very end of the file. You can either add padding to the convolutions, or add a bit of silence "
+            f"at the end of the audio file."
+        )
+
+
+class EmptyFeaturesError(ValueError):
+    """Raised when empty features are found when building the dataset."""
+
+    def __init__(self, df: pl.DataFrame) -> None:
+        super().__init__(
+            f"{len(df)} empty entries found. These entries are shorter than a single unit at the given frequency. "
+            f"First, check that the given frequency is correct. Then, if you intend to compute ABX on units this large"
+            f", you must first remove these entries from your item file. "
+            f"Refer to https://docs.cognitive-ml.fr/fastabx/advanced/slicing.html for details on how features are "
+            f"sliced. The empty entries are: \n{df}"
+        )
+
+
+def missing_files_error(found: set[str], to_find: set[str]) -> FileNotFoundError:
+    """Error to raise when some files are missing."""
+    return FileNotFoundError(
+        f"{len(to_find - found)} files missing to build the Dataset. "
+        f"Only {len(found & to_find)} out of {len(to_find)} have been found. "
+        "Make sure to use the correct directory and file extension."
+    )
+
+
+class NonFiniteError(ValueError):
+    """To raise if non-finite features have been found."""
+
+    def __init__(self, fileid: str | None = None) -> None:
+        source = "tabular input" if fileid is None else f"file '{fileid}'"
+        super().__init__(f"Non-finite values detected in features for {source}")
+
+
+def verify_intervals(labels: pl.DataFrame, onset_col: str, offset_col: str) -> None:
+    """Reject empty metadata and invalid intervals; both boundaries are inclusive."""
+    if labels.is_empty():
+        raise EmptyDatasetError
+    onset, offset = pl.col(onset_col), pl.col(offset_col)
+    invalid = (
+        onset.is_null()
+        | offset.is_null()
+        | ~onset.cast(pl.Float64).is_finite()
+        | ~offset.cast(pl.Float64).is_finite()
+        | (onset < 0)
+        | (offset < onset)
+    )
+    if labels.select(invalid.any()).item():
+        msg = "Item intervals must have finite non-null times with 0 <= onset <= offset."
+        raise InvalidItemFileError(msg)
+
+
+def prepare_features(
+    features: torch.Tensor,
+    device: torch.device,
+    dtype: torch.dtype | None,
+    fileid: str | None = None,
+    dimension: int | None = None,
+) -> torch.Tensor:
+    """Validate features before and after an explicit dtype conversion."""
+    verify_feature_shape(features, dimension)
+    if not torch.isfinite(features).all():
+        raise NonFiniteError(fileid)
+    converted = features.detach().to(device=device, dtype=dtype)
+    if converted.dtype != features.dtype and not torch.isfinite(converted).all():
+        raise NonFiniteError(fileid)
+    return converted
+
+
+class InvalidTimesError(ValueError):
+    """Timestamps must be finite and match the feature frame count."""
+
+
+def load_data_from_item[T](
+    mapping: Mapping[str, T],
+    labels: pl.DataFrame,
+    frequency: int | str | Decimal,
+    feature_maker: Callable[[T], torch.Tensor],
+    file_col: str,
+    onset_col: str,
+    offset_col: str,
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None = None,
+    progress: bool = True,
+) -> tuple[dict[int, tuple[int, int]], torch.Tensor]:
+    """Load all data in memory on ``device``. Return a dictionary of indices and a tensor of data."""
+    verify_intervals(labels, onset_col, offset_col)
+    metadata = labels[[file_col, onset_col, offset_col]].with_row_index()
+    frontiers = item_frontiers(frequency, onset_col, offset_col)
+    lazy = metadata.lazy().sort(file_col, maintain_order=True).with_columns(*frontiers)
+    indices_lazy = lazy.select("left", "right", "index").sort("index").select("left", "right")
+    by_file_lazy = lazy.select(file_col, "start", "end").group_by(file_col, maintain_order=True).agg("start", "end")
+    indices, by_file = pl.collect_all([indices_lazy, by_file_lazy])
+
+    data = []
+    for fileid, start_indices, end_indices in tqdm(
+        by_file.iter_rows(),
+        desc="Building dataset",
+        total=len(by_file),
+        disable=hide_progress(progress=progress),
+    ):
+        try:
+            dim = data[0].size(1) if data else None
+            features = prepare_features(feature_maker(mapping[fileid]), device, dtype, fileid, dim)
+        except KeyError as error:
+            raise missing_files_error(set(mapping), set(by_file[file_col].unique())) from error
+        for start, end in zip(start_indices, end_indices, strict=True):
+            if start < 0 or end > features.size(0):
+                raise FeaturesSizeError(fileid, start, end, features.size(0))
+            if end <= start:
+                raise EmptyFeaturesError(
+                    lazy.filter(pl.col("end") <= pl.col("start"))
+                    .sort("index")
+                    .select(file_col, onset_col, offset_col)
+                    .collect()
+                )
+            data.append(features[start:end])
+    return dict(enumerate(indices.rows())), torch.cat(data, dim=0)
+
+
+class TimesArrayDimensionError(ValueError):
+    """To raise if the times array is not 1D."""
+
+    def __init__(self) -> None:
+        super().__init__("Only 1D times array are supported")
+
+
+class TimesArrayFrontiersError(ValueError):
+    """To raise if we select nothing."""
+
+    def __init__(self, fileid: str, onset: float, offset: float) -> None:
+        super().__init__(f"No times were found between onset={onset}, offset={offset} for file {fileid}")
+
+
+def load_data_from_item_with_times[T](
+    paths_features: Mapping[str, T],
+    paths_times: Mapping[str, T],
+    labels: pl.DataFrame,
+    feature_maker: Callable[[T], torch.Tensor],
+    time_maker: Callable[[T], torch.Tensor],
+    file_col: str,
+    onset_col: str,
+    offset_col: str,
+    device: torch.device,
+    *,
+    dtype: torch.dtype | None = None,
+    progress: bool = True,
+) -> tuple[dict[int, tuple[int, int]], torch.Tensor]:
+    """Load all data in memory on ``device``, using features and times array."""
+    verify_intervals(labels, onset_col, offset_col)
+    metadata = labels[[file_col, onset_col, offset_col]].with_row_index()
+    by_file = (
+        metadata.sort(file_col, maintain_order=True)
+        .group_by(file_col, maintain_order=True)
+        .agg("index", onset_col, offset_col)
+    )
+    data, all_indices, right = [], {}, 0
+    scales = [
+        column_dtype.scale
+        for column_dtype in (labels.schema[onset_col], labels.schema[offset_col])
+        if isinstance(column_dtype, pl.Decimal)
+    ]
+    decimals = max(scales) if len(scales) == 2 else None
+    for fileid, indices, onsets, offsets in tqdm(
+        by_file.iter_rows(),
+        desc="Building dataset",
+        total=len(by_file),
+        disable=hide_progress(progress=progress),
+    ):
+        try:
+            dim = data[0].size(1) if data else None
+            features = prepare_features(feature_maker(paths_features[fileid]), device, dtype, fileid, dim)
+            times = time_maker(paths_times[fileid]).detach().to(device=device, dtype=torch.float64)
+        except KeyError as error:
+            raise missing_files_error(
+                set(paths_features) & set(paths_times), set(by_file[file_col].unique())
+            ) from error
+        if times.ndim != 1:
+            raise TimesArrayDimensionError
+        if times.numel() != features.size(0) or not torch.isfinite(times).all():
+            msg = f"Timestamps for {fileid!r} must be finite and have one entry per feature frame."
+            raise InvalidTimesError(msg)
+        if decimals is not None:
+            times = times.round(decimals=decimals)
+        for index, onset, offset in zip(indices, onsets, offsets, strict=True):
+            mask = torch.where(torch.logical_and(float(onset) <= times, times <= float(offset)))[0]
+            if mask.numel() == 0:
+                raise TimesArrayFrontiersError(fileid, float(onset), float(offset))
+            data.append(features[mask])
+            left = right
+            right += len(mask)
+            all_indices[index] = (left, right)
+    return all_indices, torch.cat(data, dim=0)

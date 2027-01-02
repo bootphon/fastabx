@@ -11,6 +11,7 @@ from torchdtw import dtw_batch
 from fastabx import Dataset, InMemoryAccessor, Score, Task, abx_on_cell
 from fastabx.distance import DistanceName, angular_distance, euclidean_distance, unit_frames
 from fastabx.group import grouped_distances
+from fastabx.limits import Limits
 
 FLOAT_DTYPES = [torch.float16, torch.bfloat16, torch.float32, torch.float64]
 
@@ -124,7 +125,7 @@ def test_chunking_preserves_custom_alignment_precision(chunk_rows: int, device: 
 
 @pytest.mark.parametrize("chunk_rows", [1, 3, 8192])
 def test_near_tie_abx_is_invariant_to_chunk_size(monkeypatch: pytest.MonkeyPatch, chunk_rows: int) -> None:
-    monkeypatch.setenv("FASTABX_MAX_SCORE_CHUNK_ROWS", str(chunk_rows))
+    monkeypatch.setattr(Limits, "max_score_chunk_rows", chunk_rows)
     dataset = Dataset.from_numpy([[0.0], [0.1], [1.0], [1.1]], {"phone": ["a", "a", "b", "b"]}, dtype=torch.float32)
 
     def precise_distance(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
@@ -160,7 +161,7 @@ def test_custom_float32_distance_retains_its_dtype_with_float64_features(device:
 def test_zero_frames_score_as_a_separate_category(
     monkeypatch: pytest.MonkeyPatch, distance: DistanceName, chunk_rows: int, lengths: list[int], device: torch.device
 ) -> None:
-    monkeypatch.setenv("FASTABX_MAX_SCORE_CHUNK_ROWS", str(chunk_rows))
+    monkeypatch.setattr(Limits, "max_score_chunk_rows", chunk_rows)
     frames, indices, start = [], {}, 0
     for i, length in enumerate(lengths):
         frames.append(torch.full((length, 2), float(i >= 2), device=device))

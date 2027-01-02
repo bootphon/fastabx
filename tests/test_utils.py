@@ -1,45 +1,9 @@
 """Tests for ``fastabx.utils``."""
 
-from collections.abc import Callable
-
 import pytest
 import torch
 
-from fastabx.utils import (
-    InvalidEnvironmentVariableError,
-    display_name,
-    gather_chunk_rows,
-    max_score_chunk_rows,
-    reduction_flush_cols,
-    resolve_device,
-    with_librilight_bug,
-)
-
-
-@pytest.mark.parametrize(
-    ("reader", "name", "default"),
-    [
-        (max_score_chunk_rows, "FASTABX_MAX_SCORE_CHUNK_ROWS", 8192),
-        (gather_chunk_rows, "FASTABX_GATHER_CHUNK_ROWS", 8192),
-        (reduction_flush_cols, "FASTABX_REDUCTION_FLUSH_COLS", 262144),
-    ],
-)
-def test_chunk_env_vars_are_read_lazily(
-    monkeypatch: pytest.MonkeyPatch, reader: Callable[[], int], name: str, default: int
-) -> None:
-    """Read on every use, not once at import, so setting one after ``import fastabx`` still takes effect."""
-    monkeypatch.delenv(name, raising=False)
-    assert reader() == default
-    monkeypatch.setenv(name, "7")
-    assert reader() == 7
-
-
-@pytest.mark.parametrize("value", ["", "eight", "3.5", "0", "-1"])
-def test_chunk_env_vars_reject_bad_values(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    """A bad value fails where it is used, naming the variable, rather than making ``import fastabx`` raise."""
-    monkeypatch.setenv("FASTABX_GATHER_CHUNK_ROWS", value)
-    with pytest.raises(InvalidEnvironmentVariableError, match="FASTABX_GATHER_CHUNK_ROWS"):
-        gather_chunk_rows()
+from fastabx.utils import display_name, resolve_device, with_librilight_bug
 
 
 def test_with_librilight_bug_default_false(monkeypatch: pytest.MonkeyPatch) -> None:

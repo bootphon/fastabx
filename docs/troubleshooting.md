@@ -164,13 +164,3 @@ Those cells are dropped from the averages rather than counted as zero.
 **Scores differ from Libri-Light or ZeroSpeech 2021.** Expected, and explained in
 [Coming from other libraries](advanced/comparison.md): their slicing drops one frame per token. Set
 `FASTABX_WITH_LIBRILIGHT_BUG=1` to reproduce the old numbers.
-
-## Out of memory
-
-Both the features and the intermediate distances live on the same device. See
-[Performance and memory](advanced/performance.md) for what is allocated, and for the arguments and environment
-variables that bound it.
-
-[`InvalidEnvironmentVariableError`][fastabx.InvalidEnvironmentVariableError]
-:   One of the `FASTABX_*` tuning variables of [Performance tuning](api.md#perf-env) is set to something that is
-    not a positive integer. The message names the variable; unset it to go back to the default.

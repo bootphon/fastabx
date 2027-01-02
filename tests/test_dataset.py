@@ -10,7 +10,7 @@ import torch
 
 from fastabx import Dataset, Task, pool_dataset
 from fastabx.accessor import Batch, InMemoryAccessor
-from fastabx.dataset import NonFiniteError
+from fastabx.loading import NonFiniteError
 from tests.conftest import accessor_data
 
 

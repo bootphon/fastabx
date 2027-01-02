@@ -25,6 +25,8 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - The `distance_name` argument and attribute of `Score`, and the `distance_name` argument of `abx_on_cell`, are renamed
   to `distance`: they also accept a callable.
 - `Accessor.lengths` is given any array-like of indices, like `Accessor.batched`, instead of a list only.
+- The limits on the memory taken at once are set in Python, with the attributes of `fastabx.limits.Limits`: for example
+  `Limits.gather_chunk_rows = 1024` instead of `FASTABX_GATHER_CHUNK_ROWS=1024`.
 - `Dataset`, `Batch` and `Cell` are compared by identity: `==` used to raise an error on their tensors or labels.
 - `zerospeech_abx` rejects an unknown distance before loading the features.
 
@@ -35,6 +37,8 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - `Dataset.normalize_`, and `normalize_` and `is_normalized` in the `Accessor` protocol: an accessor only has to return
   its features.
 - `IncompatibleNormalizationError` and `PoolingNormalizedError`, which can no longer happen.
+- The environment variables `FASTABX_MAX_SCORE_CHUNK_ROWS`, `FASTABX_GATHER_CHUNK_ROWS` and
+  `FASTABX_REDUCTION_FLUSH_COLS`, replaced by `Limits`, and `InvalidEnvironmentVariableError`.
 
 ### Fixed
 

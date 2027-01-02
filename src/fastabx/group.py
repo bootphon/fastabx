@@ -13,8 +13,8 @@ from fastabx.accessor import Accessor, ArrayLike, Batch
 from fastabx.alignment import Alignment
 from fastabx.constraints import Constraints, NoConstraintsError, apply_constraints
 from fastabx.distance import Distance, angular_distance, distance_matrix, unit_angular_distance, unit_frames
+from fastabx.limits import Limits
 from fastabx.task import Task
-from fastabx.utils import gather_chunk_rows, max_score_chunk_rows, reduction_flush_cols
 from fastabx.verify import NaNDistanceError
 
 __all__ = []
@@ -131,7 +131,7 @@ def group_cells(
     """Yield groups of cells sharing the same X and A sample sets, gathering many groups per ``batched`` call.
 
     Each group's targets (A first, then every cell's B, with X prepended when X != A) are concatenated into a single
-    index list. Groups are length-sorted and gathered in chunks of up to :py:func:`.gather_chunk_rows`
+    index list. Groups are length-sorted and gathered in chunks of up to ``Limits.gather_chunk_rows``
     rows, one ``batched`` call per chunk, then sliced back into individual groups.
 
     With ``constraints``, :py:func:`fastabx.constraints.apply_constraints` adds an ``is_valid`` column to the cells.
@@ -173,7 +173,7 @@ def group_cells(
         specs.append(GroupSpec(smax, task.is_symmetric, nx, indices, rows, list(positions), mask))
     specs.sort(key=lambda spec: spec.smax)
 
-    max_chunk_rows = gather_chunk_rows()
+    max_chunk_rows = Limits.gather_chunk_rows
     chunk, chunk_rows = [], 0
     for spec in specs:
         if chunk and chunk_rows + len(spec.indices) > max_chunk_rows:
@@ -207,7 +207,7 @@ def grouped_distances(
     :param distance: The distance function to use.
     :param alignment: The alignment used to reduce the frame-level cost lattice to one distance per pair.
         Bypassed when every sample is pooled (time dimension of 1).
-    :param max_rows: Maximum number of target rows compared in one go, from :py:func:`.max_score_chunk_rows`.
+    :param max_rows: Maximum number of target rows compared in one go, from ``Limits.max_score_chunk_rows``.
     :returns: A ``(x.size(0), targets.size(0))`` tensor of distances in the target order.
     """
     total = targets.size(0)
@@ -250,7 +250,7 @@ class GroupReducer:
     For each group the cheap, unavoidable part — the half-integer count per B column
     (:py:func:`grouped_contributions`) — is computed eagerly. The per-group segment machinery that turns those
     counts into per-cell scores (a host→device index build plus an ``index_add_`` and a division) is instead
-    amortised over many groups: it runs once per :py:func:`.reduction_flush_cols` columns rather than once per
+    amortised over many groups: it runs once per ``Limits.reduction_flush_cols`` columns rather than once per
     group. This is bit-identical to the per-group reduction (the counts are exact half-integers), but removes the
     per-group overhead that dominates when groups are tiny (``nx ≈ na ≈ 2``), as in the across-speaker task.
     """
@@ -265,8 +265,8 @@ class GroupReducer:
         self._nb: list[int] = []  # number of B per cell
         self._cols = 0
         self._any_nan: Tensor | None = None
-        self._flush_cols = reduction_flush_cols()
-        self._max_score_rows = max_score_chunk_rows()
+        self._flush_cols = Limits.reduction_flush_cols
+        self._max_score_rows = Limits.max_score_chunk_rows
 
     def add(self, group: CellGroup, distance: Distance, *, alignment: Alignment, is_symmetric: bool) -> None:
         """Register a group's distance matrix: keep its per-B counts, record per-cell metadata, flush if full.
