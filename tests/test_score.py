@@ -9,10 +9,10 @@ import torch
 
 from fastabx import Dataset, Score, Task
 from fastabx.constraints import constraints_all_different
+from fastabx.distance import DistanceName
 from fastabx.score import (
     CollapseError,
     EmptyScoreError,
-    IncompatibleNormalizationError,
     format_score_levels,
     pl_weighted_mean,
     score_details,
@@ -39,44 +39,18 @@ def test_score_cells_setter_is_read_only(small_score: Score) -> None:
         small_score.cells = small_score.cells  # ty: ignore[invalid-assignment]
 
 
-def test_score_auto_normalizes_for_cosine(tiny_dataset: Dataset, device: torch.device) -> None:
+@pytest.mark.parametrize("first", ["cosine", "angular", "euclidean"])
+@pytest.mark.parametrize("second", ["cosine", "angular", "euclidean"])
+def test_scores_do_not_depend_on_previous_ones(
+    tiny_dataset: Dataset, first: DistanceName, second: DistanceName
+) -> None:
+    """Scoring leaves the dataset unchanged, so the distances can be computed on it in any order."""
     original = accessor_data(tiny_dataset).clone()
     task = Task(tiny_dataset, on="phone", by=["context"])
-    Score(task, "cosine")
-    # `normalize_with_singularity` appends a border column → data width grows by 1.
-    assert accessor_data(tiny_dataset).shape[1] == original.shape[1] + 1
-    # Each row (excluding the appended border) must now have unit L2 norm.
-    body = accessor_data(tiny_dataset)[:, :-1]
-    torch.testing.assert_close(body.norm(dim=1), torch.ones(body.size(0), device=device), atol=1e-5, rtol=0)
-
-
-def test_score_cosine_twice_does_not_re_normalize(tiny_dataset: Dataset) -> None:
-    """Two consecutive cosine Scores must not append the singularity border twice."""
-    task = Task(tiny_dataset, on="phone", by=["context"])
-    Score(task, "cosine")
-    width_after_first = accessor_data(tiny_dataset).shape[1]
-    assert tiny_dataset.accessor.is_normalized
-    Score(task, "cosine")
-    assert accessor_data(tiny_dataset).shape[1] == width_after_first
-
-
-def test_score_euclidean_after_cosine_raises(tiny_dataset: Dataset) -> None:
-    """Reusing a cosine-normalized dataset for a non-cosine distance must fail loudly."""
-    task = Task(tiny_dataset, on="phone", by=["context"])
-    Score(task, "cosine")
-    with pytest.raises(IncompatibleNormalizationError, match="L2-normalized"):
-        Score(task, "euclidean")
-
-
-def test_score_does_not_normalize_for_euclidean(tiny_dataset: Dataset) -> None:
-    import torch
-
-    original = accessor_data(tiny_dataset).clone()
-    task = Task(tiny_dataset, on="phone", by=["context"])
-    Score(task, "euclidean")
-    # Shape AND values unchanged.
-    assert accessor_data(tiny_dataset).shape == original.shape
-    torch.testing.assert_close(accessor_data(tiny_dataset), original)
+    expected = Score(task, second).cells
+    Score(task, first)
+    assert Score(task, second).cells.equals(expected)
+    assert torch.equal(accessor_data(tiny_dataset), original)
 
 
 def test_collapse_weighted_with_levels_raises(small_score: Score) -> None:

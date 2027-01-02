@@ -13,6 +13,9 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - `len`, `header` and `description` are now reserved label names: using one as an ON, BY or ACROSS condition raises
   `LabelReservedNameError`. Before, `len` could fail with an unrelated error, and the other two were missing from the
   results.
+- The angular distance normalizes the frames it compares, instead of the whole dataset in place. Scoring no longer
+  modifies the dataset: it can be scored with several distances in any order, and pooled afterwards. `abx_on_cell` is
+  now correct on features that are not normalized.
 - `Subsampler` raises `ValueError` for a size below 2 (previously `TypeError`), `InputTypeError` for a non-integer
   size, and accepts NumPy integers.
 - `abx_on_cell` accepts the name of a built-in alignment (`alignment="dtw"`, the default), like `Score`.
@@ -21,8 +24,17 @@ Releases up to and including 0.8.0 predate this file and are documented at
 - `Task` raises `InputTypeError` when `by` or `across` is a single string instead of a list.
 - The `distance_name` argument and attribute of `Score`, and the `distance_name` argument of `abx_on_cell`, are renamed
   to `distance`: they also accept a callable.
+- `Accessor.lengths` is given any array-like of indices, like `Accessor.batched`, instead of a list only.
 - `Dataset`, `Batch` and `Cell` are compared by identity: `==` used to raise an error on their tensors or labels.
 - `zerospeech_abx` rejects an unknown distance before loading the features.
+
+### Removed
+
+- `__getitem__` and `__iter__` in the `Accessor` protocol, which fastabx no longer uses. `InMemoryAccessor` still has
+  them.
+- `Dataset.normalize_`, and `normalize_` and `is_normalized` in the `Accessor` protocol: an accessor only has to return
+  its features.
+- `IncompatibleNormalizationError` and `PoolingNormalizedError`, which can no longer happen.
 
 ### Fixed
 

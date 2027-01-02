@@ -33,6 +33,7 @@ from fastabx import (
 from fastabx.alignment import alignment_function
 from fastabx.dataset import decimal_frequency, load_data_from_item, load_data_from_item_with_times
 from fastabx.distance import distance_function, euclidean_distance
+from tests.conftest import in_memory
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64, torch.int64])
@@ -50,8 +51,8 @@ def test_tabular_dtype_policy(dtype: torch.dtype, convert: torch.dtype | None, d
         ),
     ]
     for dataset in datasets:
-        assert dataset.accessor[0].dtype == (convert or dtype)
-        torch.testing.assert_close(dataset.accessor[0], features[:1].to(device=device, dtype=convert))
+        assert in_memory(dataset)[0].dtype == (convert or dtype)
+        torch.testing.assert_close(in_memory(dataset)[0], features[:1].to(device=device, dtype=convert))
         if (convert or dtype).is_floating_point:
             score = Score(Task(dataset, on="phone"), "euclidean", progress=False).collapse()
             assert 0 <= score <= 1
@@ -74,9 +75,9 @@ def test_item_constructor_dtypes(tmp_path: Path, dtype: torch.dtype | None, devi
         Dataset.from_item_and_units(item, units, 2, dtype=dtype, device=device, progress=False),
     ]
     for dataset, original in zip(datasets, [torch.float64, torch.float64, torch.int64], strict=True):
-        assert dataset.accessor[0].dtype == (dtype or original)
+        assert in_memory(dataset)[0].dtype == (dtype or original)
     if dtype is None:
-        assert datasets[2].accessor[0][0].item() == 16777217
+        assert in_memory(datasets[2])[0][0].item() == 16777217
 
 
 def _timestamp_dataset(
@@ -205,8 +206,8 @@ def test_duplicate_unit_identifiers(tmp_path: Path) -> None:
 def test_pooling_float_dtypes(dtype: torch.dtype, pooling: PoolingName, device: torch.device) -> None:
     accessor = InMemoryAccessor({0: (0, 2)}, torch.tensor([[1.0], [3.0]], dtype=dtype), device)
     pooled = pool_dataset(Dataset(pl.DataFrame({"phone": ["a"]}), accessor), pooling)
-    assert pooled.accessor[0].dtype == dtype
-    assert pooled.accessor[0].item() == pytest.approx(2.0)
+    assert in_memory(pooled)[0].dtype == dtype
+    assert in_memory(pooled)[0].item() == pytest.approx(2.0)
 
 
 def test_item_feature_dimension_consistency(device: torch.device) -> None:
@@ -275,7 +276,7 @@ def test_custom_timestamp_columns_end_to_end(tmp_path: Path) -> None:
         offset_col="stop",
         progress=False,
     )
-    assert dataset.accessor[0][:, 0].tolist() == [1.0, 2.0]
+    assert in_memory(dataset)[0][:, 0].tolist() == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("pooling", ["mean", "hamming"])
@@ -285,11 +286,10 @@ def test_integer_pooling_rejected(pooling: PoolingName) -> None:
         pool_dataset(dataset, pooling)
 
 
-def test_integer_angular_score_rejected_before_mutation() -> None:
+def test_integer_angular_score_rejected() -> None:
     dataset = Dataset.from_numpy([[1], [2], [3], [4]], {"phone": ["a", "a", "b", "b"]})
     with pytest.raises(InvalidFeatureDtypeError):
         Score(Task(dataset, on="phone"), "angular", progress=False)
-    assert not dataset.accessor.is_normalized
 
 
 @pytest.mark.parametrize("symmetric", [False, True])
@@ -316,7 +316,7 @@ def test_sequence_scoring_preserves_supported_feature_precision(
     dataset = Dataset(seq_dataset.labels, InMemoryAccessor(original.indices, features, device))
     score = Score(Task(dataset, on="phone"), distance, progress=False)  # ty: ignore[invalid-argument-type]
     assert 0 <= score.collapse() <= 1
-    assert dataset.accessor[0].dtype == dtype
+    assert in_memory(dataset)[0].dtype == dtype
 
 
 def _negative_features_dataset(*, sequences: bool, device: torch.device) -> Dataset:

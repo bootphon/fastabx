@@ -4,7 +4,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -336,11 +336,6 @@ class Dataset:
 
     def __repr__(self) -> str:
         return f"labels:\n{self.labels!r}\naccessor: {self.accessor!r}"
-
-    def normalize_(self) -> Self:
-        """L2 normalization of the data. Idempotent: a second call is a no-op."""
-        self.accessor.normalize_()
-        return self
 
     @classmethod
     def from_item(

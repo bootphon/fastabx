@@ -8,7 +8,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 
-from fastabx.verify import InvalidFeaturesError, verify_continuous_dtype, verify_empty_datapoints, verify_feature_shape
+from fastabx.verify import InvalidFeaturesError, verify_empty_datapoints, verify_feature_shape
 
 __all__ = ["Accessor", "Batch", "InMemoryAccessor"]
 
@@ -32,28 +32,22 @@ class Accessor(Protocol):
 
     :py:class:`.InMemoryAccessor` is the only implementation shipped by fastabx, and everything it needs
     fits in memory. Anything satisfying this protocol works in its place: a memory-mapped store, a lazy
-    reader, an accessor keeping its data on a device of its own. The pipeline only ever reads through
+    reader, an accessor keeping its data on a device of its own. The features are only read through
     :py:meth:`lengths` and :py:meth:`batched`, so those two are the ones that must be fast.
 
     Indices are the row numbers of ``Dataset.labels``: item ``i`` of the accessor describes row ``i``.
     """
 
-    device: torch.device
-    is_normalized: bool
+    @property
+    def device(self) -> torch.device:
+        """Device of the features. A plain attribute is enough to implement it."""
+        ...
 
     def __len__(self) -> int:
         """Return the number of datapoints."""
         ...
 
-    def __getitem__(self, i: int) -> torch.Tensor:
-        """Return the features of the datapoint ``i``, of shape ``(length, dim)``."""
-        ...
-
-    def __iter__(self) -> Iterator[torch.Tensor]:
-        """Iterate over the features of every datapoint, in index order."""
-        ...
-
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+    def lengths(self, indices: ArrayLike) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
         """Return the number of frames of each given datapoint, without reading the features themselves.
 
         :param indices: The indices of the datapoints.
@@ -64,14 +58,6 @@ class Accessor(Protocol):
         """Gather the given datapoints into a single padded :py:class:`.Batch`.
 
         :param indices: The indices of the datapoints. The order of the batch follows the order given here.
-        """
-        ...
-
-    def normalize_(self) -> None:
-        """L2 normalize the features in place, and extend them with a singularity border.
-
-        Must be idempotent, and must set ``is_normalized``: a second call, and any :py:class:`.Score`
-        using the angular distance on an already normalized accessor, are no-ops.
         """
         ...
 
@@ -93,7 +79,6 @@ class InMemoryAccessor:
             msg = "Accessor slices must lie within the feature tensor's frame dimension."
             raise InvalidFeaturesError(msg)
         self.data = data.to(self.device)
-        self.is_normalized = False
         size = max(self.indices) + 1
         starts, lengths = np.zeros(size, dtype=np.int64), np.zeros(size, dtype=np.int64)
         for i, (start, end) in self.indices.items():
@@ -119,16 +104,9 @@ class InMemoryAccessor:
         for i in range(len(self)):
             yield self[i]
 
-    def lengths(self, indices: list[int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+    def lengths(self, indices: ArrayLike) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
         """Get the lengths of the data from a list of indices."""
-        return self._lengths_np[indices]
-
-    def normalize_(self) -> None:
-        """L2 normalize the data in place, and extend it with a singularity border. Idempotent."""
-        if self.is_normalized:
-            return
-        self.data = normalize_with_singularity(self.data)
-        self.is_normalized = True
+        return self._lengths_np[np.asarray(indices, dtype=np.int64)]
 
     def batched(self, indices: ArrayLike) -> Batch:
         """Get the padded data and the original sizes of the data from a list of indices."""
@@ -143,24 +121,3 @@ class InMemoryAccessor:
         gathered = self.data.index_select(0, src.view(-1)).view(idx.size(0), smax, -1)
         gathered.mul_(mask.unsqueeze(-1))
         return Batch(gathered, sizes)
-
-
-def normalize_with_singularity(x: torch.Tensor) -> torch.Tensor:
-    """Normalize the given vectors across the second dimension.
-
-    Extend all vectors by one dimension, set to 1 for null vectors and 0 otherwise.
-    Null vectors are then at angular distance 0 from each other and 0.5 from any non-null vector.
-    """
-    verify_continuous_dtype(x)
-    dim = x.size(1)
-    scale = x.norm(p=float("inf"), dim=1, keepdim=True)
-    zero_mask = scale == 0
-    out = x.new_empty((x.size(0), dim + 1))
-    head = out[:, :dim]
-    head.copy_(x)
-    head.div_(scale.masked_fill(zero_mask, 1.0))
-    norm_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
-    norm = head.norm(dim=1, keepdim=True, dtype=norm_dtype)
-    head.div_(norm.masked_fill(zero_mask, 1.0))
-    out[:, dim] = zero_mask.squeeze(1)
-    return out

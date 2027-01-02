@@ -9,10 +9,10 @@ import polars as pl
 import torch
 from torch import Tensor
 
-from fastabx.accessor import Accessor, Batch
+from fastabx.accessor import Accessor, ArrayLike, Batch
 from fastabx.alignment import Alignment
 from fastabx.constraints import Constraints, NoConstraintsError, apply_constraints
-from fastabx.distance import Distance, distance_matrix
+from fastabx.distance import Distance, angular_distance, distance_matrix, unit_angular_distance, unit_frames
 from fastabx.task import Task
 from fastabx.utils import gather_chunk_rows, max_score_chunk_rows, reduction_flush_cols
 from fastabx.verify import NaNDistanceError
@@ -20,6 +20,40 @@ from fastabx.verify import NaNDistanceError
 __all__ = []
 
 MAX_FLOAT32_SIZE = 2**23
+
+
+@dataclass(frozen=True, slots=True)
+class UnitFrames:
+    """Read the features of an accessor with their frames normalized, once per read. The accessor is left unchanged."""
+
+    accessor: Accessor
+
+    @property
+    def device(self) -> torch.device:
+        """Device of the features."""
+        return self.accessor.device
+
+    def __len__(self) -> int:
+        return len(self.accessor)
+
+    def lengths(self, indices: ArrayLike) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+        """Return the number of frames of each datapoint."""
+        return self.accessor.lengths(indices)
+
+    def batched(self, indices: ArrayLike) -> Batch:
+        """Gather the given datapoints, and normalize their frames."""
+        batch = self.accessor.batched(indices)
+        return Batch(unit_frames(batch.data), batch.sizes)
+
+
+def reader(accessor: Accessor, distance: Distance) -> tuple[Accessor, Distance]:
+    """Return how to read features to compare many sequences to many others, and the distance between what is read.
+
+    Frames are then normalized once per read, and not once per comparison.
+    """
+    if distance is angular_distance:
+        return UnitFrames(accessor), unit_angular_distance
+    return accessor, distance
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +103,7 @@ class GroupSpec:
 def gather_chunk(accessor: Accessor, chunk: list[GroupSpec]) -> Generator[CellGroup, None, None]:
     """Gather a chunk of groups in one ``accessor.batched`` call, then yield each group as a slice of the result.
 
-    :param accessor: The dataset's :py:class:`.Accessor`.
+    :param accessor: How to read the features, from :py:func:`reader`.
     :param chunk: A list of :py:class:`.GroupSpec` objects, each describing a group to gather.
     :returns: A generator of :py:class:`.CellGroup` objects, one per group in ``chunk``.
     """
@@ -91,7 +125,9 @@ def gather_chunk(accessor: Accessor, chunk: list[GroupSpec]) -> Generator[CellGr
         yield CellGroup(x=x, targets=targets, rows=spec.rows, positions=spec.positions, mask=mask)
 
 
-def group_cells(task: Task, *, constraints: Constraints | None = None) -> Generator[CellGroup, None, None]:
+def group_cells(
+    task: Task, accessor: Accessor, *, constraints: Constraints | None = None
+) -> Generator[CellGroup, None, None]:
     """Yield groups of cells sharing the same X and A sample sets, gathering many groups per ``batched`` call.
 
     Each group's targets (A first, then every cell's B, with X prepended when X != A) are concatenated into a single
@@ -101,8 +137,11 @@ def group_cells(task: Task, *, constraints: Constraints | None = None) -> Genera
     With ``constraints``, :py:func:`fastabx.constraints.apply_constraints` adds an ``is_valid`` column to the cells.
     Each cell's mask is reshaped to ``(nx, na, nb)`` and the group's cells are concatenated along the B axis
     so the mask lines up column-for-column with the group's B targets.
+
+    :param task: The task to score.
+    :param accessor: How to read its features, from :py:func:`reader`.
+    :param constraints: The optional constraints on the triplets.
     """
-    accessor = task.dataset.accessor
     constrained = constraints is not None
     grouped = (
         (

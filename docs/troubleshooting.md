@@ -107,12 +107,6 @@ describes what fastabx expects from that file.
     [`Dataset.from_item_and_units`][fastabx.Dataset.from_item_and_units] does this for you — or pick a distance
     defined on vectors.
 
-[`IncompatibleNormalizationError`][fastabx.IncompatibleNormalizationError]
-:   You scored a [`Task`][fastabx.Task] with the `"angular"` (or `"cosine"`) distance, then scored again with
-    another distance. The first [`Score`][fastabx.Score] L2-normalized the dataset **in place** and appended a
-    singularity column, so the features are no longer in their original space and the second score would be
-    silently wrong. Build a fresh [`Dataset`][fastabx.Dataset] for the other distance.
-
 [`NaNDistanceError`][fastabx.NaNDistanceError]
 :   A distance between two sequences is NaN, so the ABX decision on it is undefined. Scoring stops rather than
     counting it as a tie. With `"kl_symmetric"`, the features must be probability distributions: a negative
@@ -141,12 +135,6 @@ describes what fastabx expects from that file.
     `speaker_b` and `speaker_x`, and one on a `mic_b` label with `mic_b_a`, `mic_b_b` and
     `mic_b_x`. A triplet whose constraint evaluates to null, because of a missing label, is not valid.
     See [With constraints](examples/constraints.md).
-
-[`PoolingNormalizedError`][fastabx.PoolingNormalizedError]
-:   [`pool_dataset`][fastabx.pool_dataset] was given a [`Dataset`][fastabx.Dataset] that an `"angular"`
-    (or `"cosine"`) [`Score`][fastabx.Score] had already L2-normalized in place. Its features carry an extra
-    singularity column and are no longer in their original space, so pooling them would average that column in and
-    quietly change the measure. Pool first, then score or build a fresh [`Dataset`][fastabx.Dataset] to pool.
 
 ## ZeroSpeech ABX
 

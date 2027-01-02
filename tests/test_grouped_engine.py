@@ -19,8 +19,15 @@ from torchdtw import dtw_batch
 
 from fastabx import Dataset, InMemoryAccessor, Task
 from fastabx.constraints import constraints_all_different
-from fastabx.distance import DistanceName, abx_on_cell, distance_function
-from fastabx.group import GroupReducer, group_cells, grouped_contributions
+from fastabx.distance import (
+    DistanceName,
+    abx_on_cell,
+    angular_distance,
+    distance_function,
+    euclidean_distance,
+    unit_frames,
+)
+from fastabx.group import GroupReducer, group_cells, grouped_contributions, reader
 from fastabx.score import score_task
 from fastabx.utils import prefetch
 
@@ -54,8 +61,6 @@ def _dataset_for_distance(distance: DistanceName, *, with_across: bool = True) -
 @pytest.mark.parametrize("with_across", [False, True])
 def test_score_task_matches_abx_on_cell(distance: DistanceName, *, with_across: bool) -> None:
     dataset = _dataset_for_distance(distance, with_across=True)
-    if distance in {"cosine", "angular"}:
-        dataset.normalize_()
     by = ["context"]
     across = ["speaker"] if with_across else []
     task = Task(dataset, on="phone", by=by, across=across)
@@ -144,7 +149,7 @@ def test_group_reducer_finalize_flushes_remainder() -> None:
     task = Task(dataset, on="phone", by=["context"], across=["speaker"])
     reducer = GroupReducer(len(task))
     distance = distance_function("euclidean")
-    for group in group_cells(task):
+    for group in group_cells(task, dataset.accessor):
         reducer.add(group, distance, alignment=dtw_batch, is_symmetric=task.is_symmetric)
     # Don't flush manually — finalize() must do it.
     scores, sizes = reducer.finalize()
@@ -220,7 +225,7 @@ def test_group_cells_empty_task_yields_nothing() -> None:
         dataset, cells, on="phone", by=[], across=[], is_symmetric=True, subsampler_description=""
     )
     assert len(task) == 0
-    assert list(group_cells(task)) == []
+    assert list(group_cells(task, dataset.accessor)) == []
 
 
 def test_group_reducer_constrained_without_mask_raises() -> None:
@@ -339,10 +344,20 @@ def _sequence_dataset(distance: DistanceName, device: torch.device) -> Dataset:
         indices[i] = (cursor, cursor + length)
         cursor += length
     labels = pl.DataFrame({"phone": phones, "speaker": speakers, "context": contexts})
-    dataset = Dataset(labels, InMemoryAccessor(indices, torch.from_numpy(np.concatenate(pieces)), device))
-    if distance == "angular":
-        dataset.normalize_()
-    return dataset
+    return Dataset(labels, InMemoryAccessor(indices, torch.from_numpy(np.concatenate(pieces)), device))
+
+
+def test_reader_normalizes_a_copy_of_the_frames_for_the_angular_distance(device: torch.device) -> None:
+    accessor = _sequence_dataset("angular", device).accessor
+    indices = np.arange(len(accessor))
+    original = accessor.batched(indices).data
+    units, _ = reader(accessor, angular_distance)
+    assert len(units) == len(accessor)
+    assert units.device == accessor.device
+    assert np.array_equal(units.lengths(indices), accessor.lengths(indices))
+    assert torch.equal(units.batched(indices).data, unit_frames(original))
+    assert torch.equal(accessor.batched(indices).data, original)
+    assert reader(accessor, euclidean_distance) == (accessor, euclidean_distance)
 
 
 @pytest.mark.parametrize("distance", ["euclidean", "angular", "kl_symmetric"])

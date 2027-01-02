@@ -9,12 +9,56 @@ from torch import Tensor
 
 from fastabx.alignment import Alignment, AlignmentName, alignment_function
 from fastabx.cell import Cell
-from fastabx.verify import verify_no_nan_distance
+from fastabx.verify import verify_continuous_dtype, verify_no_nan_distance
 
 __all__ = ["Distance", "DistanceName", "IdenticalDistanceDimensionError", "abx_on_cell"]
 
 type Distance = Callable[[Tensor, Tensor], Tensor]
 type DistanceName = Literal["euclidean", "cosine", "angular", "kl_symmetric", "identical"]
+
+_MIN_NORM, _MAX_NORM = 1e-12, 1e12  # Between norms in this range, dot products in float32 do not {over,under}flow
+
+
+def frame_norms(x: Tensor) -> tuple[Tensor, Tensor | None] | None:
+    """Return the norm of each frame of a ``(n, s, d)`` batch, set to 1 for null frames, and which frames are null.
+
+    The second value is ``None`` when no frame is null. Return ``None`` if dot products between these frames could
+    overflow or underflow: they must then be computed on normalized frames.
+    """
+    verify_continuous_dtype(x)
+    if x.dtype not in {torch.float32, torch.float64}:
+        return None
+    norms = x.norm(dim=-1)
+    null = norms == 0
+    ordinary = (norms > _MIN_NORM) & (norms < _MAX_NORM)
+    if ordinary.all():
+        return norms, None
+    if not (ordinary | null).all() or x[null].any():  # The squares of a tiny frame underflow: its norm is 0 too.
+        return None
+    return norms.masked_fill_(null, 1.0), null
+
+
+def unit_frames(x: Tensor) -> Tensor:
+    """Return a copy of a ``(n, s, d)`` batch with its frames L2 normalized, and one more dimension for null frames.
+
+    The additional dimension is 1 for null frames and 0 otherwise: they are then at angular distance 0 from each
+    other, and 0.5 from any other frame.
+    """
+    found = frame_norms(x)
+    out = x.new_empty((*x.shape[:-1], x.size(-1) + 1))
+    head, border = out[..., :-1], out[..., -1]
+    if found is not None:
+        norms, null = found
+        torch.div(x, norms.unsqueeze(-1), out=head)
+        border.zero_() if null is None else border.copy_(null)
+        return out
+    scale = x.norm(p=float("inf"), dim=-1, keepdim=True)
+    null = scale == 0
+    torch.div(x, scale.masked_fill_(null, 1.0), out=head)
+    norms = head.norm(dim=-1, keepdim=True, dtype=torch.float64 if x.dtype == torch.float64 else torch.float32)
+    head.div_(norms.masked_fill_(null, 1.0))
+    border.copy_(null.squeeze(-1))
+    return out
 
 
 def distance_function(distance: DistanceName | Distance) -> Distance:
@@ -53,12 +97,17 @@ def kl_symmetric_distance(a1: Tensor, a2: Tensor, epsilon: float = 1e-6) -> Tens
     return (0.5 * (self_p + self_q - cross)).view(n1, s1, n2, s2).transpose(1, 2)
 
 
-def angular_distance(a1: Tensor, a2: Tensor) -> Tensor:
-    """Angular distance (default). WARNING: a1 and a2 must be normalized with ``normalize_with_singularity``."""
+def unit_angular_distance(a1: Tensor, a2: Tensor) -> Tensor:
+    """Angular distance between frames already normalized by :py:func:`unit_frames`."""
     n1, s1, d = a1.size()
     n2, s2, d = a2.size()
     dot_prods = torch.mm(a1.view(n1 * s1, d), a2.view(n2 * s2, d).T).view(n1, s1, n2, s2).transpose(1, 2)
     return dot_prods.clamp_(-1, 1).acos_().div_(math.pi)
+
+
+def angular_distance(a1: Tensor, a2: Tensor) -> Tensor:
+    """Angular distance (default). Null frames are at distance 0 from each other, and 0.5 from any other frame."""
+    return unit_angular_distance(unit_frames(a1), unit_frames(a2))
 
 
 def euclidean_distance(a1: Tensor, a2: Tensor) -> Tensor:
@@ -129,17 +178,10 @@ def abx_on_cell(
 
     Returns the ABX error rate (1 - discriminability) of the cell, as a scalar tensor.
 
-    .. warning::
-        Unlike :py:class:`.Score`, this low-level helper does **not** normalize the features.
-        For the default ``"angular"`` (and ``"cosine"``) distance the cell's features must already
-        be L2-normalized (e.g. via :py:meth:`.Dataset.normalize_`); otherwise the dot products are
-        only clamped to ``[-1, 1]`` and the score is silently wrong. Likewise ``"kl_symmetric"``
-        expects the features to be probability distributions.
-
     :param cell: The cell to compute the ABX on.
     :param distance: The distance to use, either the name of a built-in one ("euclidean", "cosine",
         "angular", "kl_symmetric", "identical") or a custom :py:class:`.Distance` callable.
-        Defaults to "angular".
+        Defaults to "angular". With "kl_symmetric", the features must be probability distributions.
     :param alignment: How to align sequences that span several frames, either the name of a built-in alignment
         ("dtw") or a custom :py:class:`.Alignment`, as in :py:class:`.Score`. Defaults to "dtw". Never called on the
         distance matrices whose lattice is ``1x1``.

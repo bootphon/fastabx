@@ -145,7 +145,7 @@ def zerospeech_abx(
             by, across = None, ["speaker"]
         case _:
             raise InvalidSpeakerOrContextError(speaker, context)
-    distance_function(distance)  # Fail early on an unknown name.
+    frame_distance = distance_function(distance)
     subsampler = Subsampler(max_size_group, max_x_across, seed)
     dataset = Dataset.from_item(
         item,
@@ -158,7 +158,7 @@ def zerospeech_abx(
     )
     task = Task(dataset, on="#phone", by=by, across=across, subsampler=subsampler)
     levels = ([("next-phone", "prev-phone")] if context == "within" else []) + ["speaker"]
-    score = Score(task, distance, progress=progress)
+    score = Score(task, frame_distance, progress=progress)
     if write_csv is not None:
         score.write_csv(write_csv)
     return score.collapse(levels=levels)

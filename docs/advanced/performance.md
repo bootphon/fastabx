@@ -22,9 +22,6 @@ the source dtype unless `dtype=...` requests a conversion. A corpus of a few hun
 thousand triphones, at 50 Hz and 768 dimensions, corresponds to a few gigabytes.
 Ten times that is probably too large for your GPU: the fix is either `device="cpu"`, or pooling (see below).
 
-One thing to add: the `"angular"` and `"cosine"` distances L2-normalize the dataset **in place** and append a
-singularity column, so the tensor is rewritten one dimension wider.
-
 ## While scoring
 
 Cells are not scored one by one. Cells that share the same X and A sets are gathered into a group and scored

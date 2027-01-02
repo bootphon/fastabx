@@ -11,12 +11,12 @@ from fastabx.alignment import Alignment, AlignmentName, alignment_function
 from fastabx.cell import INDEX_COLUMNS
 from fastabx.constraints import Constraints
 from fastabx.distance import Distance, DistanceName, distance_function
-from fastabx.group import GroupReducer, group_cells
+from fastabx.group import GroupReducer, group_cells, reader
 from fastabx.task import Task
 from fastabx.utils import display_name, hide_progress, prefetch
 from fastabx.verify import CELL_INDEX_COLUMNS, InvalidLevelsError, verify_score_levels
 
-__all__ = ["CollapseError", "EmptyScoreError", "IncompatibleNormalizationError", "Score"]
+__all__ = ["CollapseError", "EmptyScoreError", "Score"]
 
 
 def pl_weighted_mean(value_col: str, weight_col: str) -> pl.Expr:
@@ -53,17 +53,6 @@ class EmptyScoreError(Exception):
             "Every cell has a null score, so collapsing them would average nothing. This only happens with "
             "`constraints`: not a single cell kept a valid triplet. Loosen the constraints, or check that "
             "they name the labels you meant (with the `_a`, `_b` and `_x` suffixes)."
-        )
-
-
-class IncompatibleNormalizationError(Exception):
-    """The dataset was already L2-normalized for a previous angular score and cannot be reused for this distance."""
-
-    def __init__(self, distance_name: str) -> None:
-        super().__init__(
-            f"The dataset has been L2-normalized (with a singularity border) by a previous cosine/angular "
-            f"Score and its features are no longer in their original space. Computing {distance_name!r} on it "
-            f"would be silently wrong. Build a fresh Dataset/Task for this distance."
         )
 
 
@@ -110,9 +99,10 @@ def score_task(
     With ``constraints``, the per-triplet mask is carried through the same grouped engine; cells left with no valid
     triplet get a ``None`` score and size.
     """
+    accessor, distance = reader(task.dataset.accessor, distance)
     reducer = GroupReducer(len(task), constrained=constraints is not None)
     pbar = tqdm(total=len(task), desc="Scoring each cell", disable=hide_progress(progress=progress))
-    for group in prefetch(group_cells(task, constraints=constraints)):
+    for group in prefetch(group_cells(task, accessor, constraints=constraints)):
         reducer.add(group, distance, alignment=alignment, is_symmetric=task.is_symmetric)
         pbar.update(len(group.positions))
     pbar.close()
@@ -129,13 +119,6 @@ class Score:
 
     The full scoring runs eagerly in ``__init__``: constructing a ``Score`` is the expensive step,
     and ``collapse``/``details`` afterwards are cheap.
-
-    .. warning::
-        Constructing a ``Score`` with the ``"cosine"``/``"angular"`` distance **mutates the
-        shared** ``task.dataset`` **in place**: it L2-normalizes the features and appends the
-        singularity-border column, so the dataset's feature dimension grows by one and
-        ``task.dataset.accessor.is_normalized`` becomes ``True``.
-        If you need the original features back, keep a separate, un-normalized ``Dataset``.
 
     :param task: The :py:class:`.Task` to score.
     :param distance: The distance to use, either the name of a built-in one ("euclidean", "cosine",
@@ -158,13 +141,13 @@ class Score:
     ) -> None:
         self.distance = distance
         self.alignment = alignment
-        frame_distance = distance_function(distance)
-        align = alignment_function(alignment)
-        if isinstance(distance, str) and distance in {"cosine", "angular"}:
-            task.dataset.normalize_()
-        elif task.dataset.accessor.is_normalized:
-            raise IncompatibleNormalizationError(display_name(distance))
-        scores, sizes = score_task(task, frame_distance, alignment=align, constraints=constraints, progress=progress)
+        scores, sizes = score_task(
+            task,
+            distance_function(distance),
+            alignment=alignment_function(alignment),
+            constraints=constraints,
+            progress=progress,
+        )
         self._cells = task.cells.select(cs.exclude("description", "header")).with_columns(
             score=pl.Series(scores, dtype=pl.Float64), size=pl.Series(sizes, dtype=pl.Int64)
         )
