@@ -54,7 +54,7 @@ doc = [
   "markdown-exec>=1.14.0",
   "matplotlib>=3.10.3",
   "mkdocstrings-python>=2.0.11",
-  "ruff>=0.17.6",
+  "ruff>=0.17.8",
   "zensical>=0.1.5",
 ]
 test = [
@@ -104,22 +104,21 @@ select = [
   "complexity",
   "performance",
   "style",
-  "security",
   "pedantic",
   "formatting",
 ]
 ignore = [
-  "docstring-missing-exception",
-  "docstring-missing-returns",
-  "docstring-missing-yields",
-  "incorrect-blank-line-before-class",
+  "undocumented-raised-exception",
+  "missing-docstring-returns-section",
+  "missing-docstring-yields-section",
+  "incorrect-blank-line-before-class-docstring",
   "missing-copyright-notice",
   "missing-trailing-comma",
-  "multi-line-summary-second-line",
+  "multiline-docstring-summary-on-first-line",
   "subprocess-without-shell-equals-true",
   "suspicious-subprocess-import",
-  "too-many-arguments",
-  "too-many-positional-arguments",
+  "too-many-parameters",
+  "too-many-positional-parameters",
   "undocumented-magic-method",
   "undocumented-public-init",
 ]
@@ -150,6 +149,9 @@ exclude = [
   "docs",
   "**/*.ipynb",
 ]
+
+[tool.ty.project-manager]
+script = "uv"
 
 [tool.typos.default.extend-words]
 IY = "IY"

@@ -105,7 +105,7 @@ def prefetch[T](iterable: Iterable[T], maxsize: int = 1) -> Generator[T, None, N
                 if stop.is_set():
                     break
                 q.put(item)
-        except Exception as e:  # ruff: ignore[blind-except]
+        except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
             q.put(e)
         finally:
             q.put(sentinel)
