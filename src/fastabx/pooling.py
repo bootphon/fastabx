@@ -55,7 +55,7 @@ def pool_dataset(dataset: Dataset, pooling_name: PoolingName) -> PooledDataset:
 
     The pooled dataset is a new one, with data stored in memory on the same device as ``dataset``. The items are
     pooled by batches of equal length, read with ``accessor.batched`` in chunks of at most
-    ``FASTABX_GATHER_CHUNK_ROWS`` items (see :ref:`perf-env`).
+    ``FASTABX_GATHER_CHUNK_ROWS`` items (see :ref:`perf-env`) and 32768 frames.
 
     :param dataset: The dataset to pool.
     :param pooling_name: The pooling method, either "mean" or "hamming".
@@ -66,9 +66,9 @@ def pool_dataset(dataset: Dataset, pooling_name: PoolingName) -> PooledDataset:
     lengths = source.lengths(np.arange(num_items))
     order = np.argsort(lengths, kind="stable")
     same_length = np.split(order, np.flatnonzero(np.diff(lengths[order])) + 1)
-    max_rows = Limits.gather_chunk_rows
     data = None
     for bucket in same_length:
+        max_rows = min(Limits.gather_chunk_rows, max(1, Limits.max_gathered_frames // int(lengths[bucket[0]])))
         for start in range(0, len(bucket), max_rows):
             rows = bucket[start : start + max_rows]
             batch = source.batched(rows)

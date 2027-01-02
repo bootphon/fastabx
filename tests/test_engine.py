@@ -340,6 +340,33 @@ def test_ties_and_infinite_distances_are_counted_like_one_by_one(
 
 
 @pytest.mark.usefixtures("engine")
+@pytest.mark.parametrize("across", [False, True])
+@pytest.mark.parametrize("far", [0.0, 0.3, 1.0])
+def test_infinite_distances_never_count_the_pair_of_x_with_itself(
+    device: torch.device, far: float, *, across: bool
+) -> None:
+    """Infinite distances are tied with each other, and not with the pair of X with itself, which is not a triplet."""
+    rng = np.random.default_rng(0)
+    values = np.where(rng.random(40) < far, 1e30 * np.arange(1, 41), rng.integers(0, 4, 40)).astype(np.float32)
+    labels = {"phone": ["a", "b"] * 20, "speaker": ["s1"] * 20 + ["s2"] * 20}
+    dataset = Dataset.from_numpy(values[:, None], labels, device=device)
+    task = Task(dataset, on="phone", across=["speaker"]) if across else Task(dataset, on="phone", by=["speaker"])
+    # The squared differences overflow in float32.
+    distances = torch.cdist(*[torch.from_numpy(values[:, None])] * 2, compute_mode="donot_use_mm_for_euclid_dist")
+    assert distances.isinf().any() == (far > 0)
+    expected = []
+    for index_a, index_b, index_x in task.cells[["index_a", "index_b", "index_x"]].iter_rows():
+        pairs = [(distances[x, a], distances[x, b]) for x in index_x for a in index_a for b in index_b if x != a]
+        expected.append(1 - sum(1.0 if xa < xb else 0.5 * float(xa == xb) for xa, xb in pairs) / len(pairs))
+    euclidean = distance_function("euclidean")
+    assert score_task(task, euclidean, alignment=dtw_batch)[0] == pytest.approx(expected, abs=1e-12)
+    assert [float(abx_on_cell(cell, euclidean)) for cell in task] == pytest.approx(expected, abs=1e-12)
+    always_valid = [pl.col("phone_a") != pl.col("phone_b")]
+    constrained, _ = score_task(task, euclidean, alignment=dtw_batch, constraints=always_valid)
+    assert constrained == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.usefixtures("engine")
 def test_custom_alignment_gets_valid_lattices_and_keeps_its_precision(device: torch.device) -> None:
     """The alignment sees lengths that match its lattice, and differences below float32 precision still count."""
 

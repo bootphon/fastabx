@@ -86,7 +86,7 @@ class CellCounts:
     triplets: Tensor
 
 
-def grouped_contributions(dxa: Tensor, dxb_all: Tensor) -> Tensor:
+def grouped_contributions(dxa: Tensor, dxb_all: Tensor, *, is_symmetric: bool = False) -> Tensor:
     """Per-B-column ABX count of a group, **doubled** so that it is an exact integer.
 
     Each ``(x, a, b)`` triplet counts 2 when X is closer to A than to B, 1 on a tie and 0 otherwise, which is twice
@@ -96,11 +96,14 @@ def grouped_contributions(dxa: Tensor, dxb_all: Tensor) -> Tensor:
 
     :param dxa: The shared ``(nx, na)`` X-to-A distance (diagonal already set to infinity for symmetric cells).
     :param dxb_all: The concatenation of every cell's B columns, ``(nx, sum(b_rows))``.
+    :param is_symmetric: Whether X and A are the same set, in which case the diagonal of ``dxa`` is not counted.
     :returns: A 1D ``(dxb_all.size(1),)`` int64 tensor of doubled counts.
     """
     if dxa.dtype in {torch.float16, torch.bfloat16}:  # Widening is exact and keeps every comparison unchanged.
         dxa, dxb_all = dxa.float(), dxb_all.float()
     sorted_dxa = dxa.sort(dim=1).values
+    if is_symmetric:
+        sorted_dxa = sorted_dxa[:, :-1].contiguous()
     dxb_all = dxb_all.contiguous()
     closer = torch.searchsorted(sorted_dxa, dxb_all, side="left")  # number of A with dxa < dxb
     closer_or_tied = torch.searchsorted(sorted_dxa, dxb_all, side="right")  # number of A with dxa <= dxb
@@ -142,6 +145,7 @@ def paired_contributions(distances: Tensor, pairs: Pairs, num_cells: int) -> Ten
 
     All the pairs are sorted by row, and by distance within a row. For each B, the A that are closer to X, and those
     that are at most as far, are then read from the running count of A at both ends of its run of equal distances.
+    The pair of X with itself is never counted.
     """
     order = distances.argsort(stable=True)
     order = order[pairs.row[order].argsort(stable=True)]
@@ -152,7 +156,7 @@ def paired_contributions(distances: Tensor, pairs: Pairs, num_cells: int) -> Ten
     new_run[1:] |= distance[1:] != distance[:-1]
 
     a_up_to = torch.zeros(len(order) + 1, dtype=torch.int64, device=order.device)  # Number of A before each pair.
-    a_up_to[1:] = (cell < 0).cumsum(0)
+    a_up_to[1:] = ((cell < 0) & ~pairs.self_pair[order]).cumsum(0)
     run_starts, row_starts = new_run.nonzero().squeeze(1), new_row.nonzero().squeeze(1)
     run_ends = torch.cat([run_starts[1:], run_starts.new_tensor([len(order)])])
     # Runs never straddle two rows, so each one counts from the start of its own row.
@@ -170,14 +174,13 @@ def count_small_groups(
 
     :param task: The task the groups come from.
     :param groups: Some rows of :py:func:`find_groups`.
-    :param distances_of: Returns a new tensor with the distance of each of the given pairs.
+    :param distances_of: Returns the distance of each of the given pairs.
     """
     chunk_ids = (groups["pairs"].cum_sum() - 1) // Limits.pairs_chunk
     for chunk in groups.with_columns(__chunk=chunk_ids).partition_by("__chunk", maintain_order=True):
         pairs, triplets = list_pairs(chunk, task.dataset.accessor, is_symmetric=task.is_symmetric)
         distances = distances_of(pairs)
         verify_no_nan_distance(distances)
-        distances.masked_fill_(pairs.self_pair, float("inf"))
         positions = chunk["__pos"].explode(empty_as_null=False).to_list()
         yield CellCounts(positions, paired_contributions(distances, pairs, len(positions)), triplets)
 
@@ -226,7 +229,7 @@ class GroupReducer:
             dxa.fill_diagonal_(float("inf"))
 
         if group.mask is None:
-            self._per_b.append(grouped_contributions(dxa, distances[:, na:]))
+            self._per_b.append(grouped_contributions(dxa, distances[:, na:], is_symmetric=self.is_symmetric))
         else:
             doubled, valid = masked_contributions(dxa, distances[:, na:], group.mask)
             self._per_b.append(doubled)

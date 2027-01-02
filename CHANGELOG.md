@@ -95,6 +95,9 @@ Releases up to and including 0.8.0 predate this file and are documented at
 ### Fixed
 
 - `abx_on_cell` on CUDA could differ from `Score` in the last bit, because of an inexact division.
+- Infinite distances, for example from a custom alignment, gave error rates that were too low without ACROSS
+  conditions: the excluded pair of X with itself was counted as tied with each B at an infinite distance. Scores with
+  only finite distances are unchanged.
 - An item file whose onsets (or offsets) are all zero no longer crashes while its times are parsed as decimals.
 - Times written in scientific notation (`5e-05`) are rejected with an `InvalidItemFileError`: the decimal
   parser silently read them as 0.

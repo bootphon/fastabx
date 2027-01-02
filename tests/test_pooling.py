@@ -9,7 +9,8 @@ import pytest
 import torch
 
 from fastabx import Dataset, Score, Task
-from fastabx.accessor import InMemoryAccessor
+from fastabx.accessor import ArrayLike, Batch, InMemoryAccessor
+from fastabx.limits import Limits
 from fastabx.pooling import (
     PooledDataset,
     PoolingName,
@@ -17,7 +18,7 @@ from fastabx.pooling import (
     pool_dataset,
     pooling_function,
 )
-from tests.conftest import in_memory
+from tests.conftest import accessor_data, in_memory
 
 
 def test_pooling_function_mean_and_hamming() -> None:
@@ -154,3 +155,24 @@ def test_batched_pooling_matches_pooling_each_item(
     pooled = pool_dataset(Dataset(pl.DataFrame({"i": range(20)}), accessor), pooling)
     expected = torch.cat([pooling_function(pooling)(x[None]) for x in items])
     torch.testing.assert_close(torch.cat(list(in_memory(pooled))), expected, atol=4 * torch.finfo(dtype).eps, rtol=0)
+
+
+def test_pooling_reads_a_bounded_number_of_frames(monkeypatch: pytest.MonkeyPatch, device: torch.device) -> None:
+    """Long items are read a few at a time, and one by one if a single one is over the limit."""
+    shapes = []
+
+    class RecordingAccessor(InMemoryAccessor):
+        def batched(self, indices: ArrayLike) -> Batch:
+            batch = super().batched(indices)
+            shapes.append(tuple(batch.data.shape[:2]))
+            return batch
+
+    monkeypatch.setattr(Limits, "max_gathered_frames", 12)
+    lengths = [1] * 15 + [5] * 5 + [20] * 2
+    ends = np.cumsum(lengths).tolist()
+    indices = {i: (end - length, end) for i, (end, length) in enumerate(zip(ends, lengths, strict=True))}
+    accessor = RecordingAccessor(indices, torch.arange(ends[-1], dtype=torch.float32)[:, None], device)
+    pooled = pool_dataset(Dataset(pl.DataFrame({"i": range(len(lengths))}), accessor), "mean")
+    assert shapes == [(12, 1), (3, 1), (2, 5), (2, 5), (1, 5), (1, 20), (1, 20)]
+    expected = [(start + end - 1) / 2 for start, end in indices.values()]
+    assert accessor_data(pooled).squeeze(1).tolist() == expected

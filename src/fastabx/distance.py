@@ -257,10 +257,10 @@ def abx_on_cell(
     dxa = distance_matrix(x.data, x.sizes, a.data, a.sizes, frame_distance, alignment=align, symmetric=symmetric)
     dxb = distance_matrix(x.data, x.sizes, b.data, b.sizes, frame_distance, alignment=align, symmetric=False)
     verify_no_nan_distance(dxa, dxb)
-    if symmetric:
-        dxa.fill_diagonal_(float("inf"))
     nx, na = dxa.size()
     nx, nb = dxb.size()
     sc = 0.5 * (1 - torch.sign(dxa.view(nx, na, 1) - dxb.view(nx, 1, nb)))
+    if symmetric:
+        sc.diagonal(dim1=0, dim2=1).zero_()
     total = sc.sum(dtype=torch.float64)
     return 1 - total / total.new_tensor(len(cell))  # A tensor: CUDA divides by a Python scalar inexactly.

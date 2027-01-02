@@ -226,8 +226,8 @@ have memory to spare and the cells are small.
   scoring a group of cells, or of pairs when scoring many small groups at a time, whatever the lattice budget.
 - `FASTABX_GATHER_CHUNK_ROWS` (default 8192): Maximum number of rows gathered and padded in a single
   batched read from the accessor. Several small groups share one read, and a group larger than this is read in
-  several times. [`pool_dataset`][fastabx.pool_dataset] reads at
-  most this many items at a time too.
+  several times. [`pool_dataset`][fastabx.pool_dataset] reads at most this many items at a time too. Whatever this
+  value, a read has at most 32768 frames, unless a single item is longer.
 - `FASTABX_REDUCTION_FLUSH_COLS` (default 262144): Number of accumulated columns after which the
   per-cell reduction is flushed. Larger values amortise the reduction over more cells, at the cost of
   keeping more intermediate counts around.
