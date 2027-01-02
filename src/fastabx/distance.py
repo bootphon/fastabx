@@ -152,4 +152,5 @@ def abx_on_cell(
     nx, na = dxa.size()
     nx, nb = dxb.size()
     sc = 0.5 * (1 - torch.sign(dxa.view(nx, na, 1) - dxb.view(nx, 1, nb)))
-    return 1 - sc.sum(dtype=torch.float64) / len(cell)
+    total = sc.sum(dtype=torch.float64)
+    return 1 - total / total.new_tensor(len(cell))
