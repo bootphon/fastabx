@@ -73,7 +73,7 @@ def test_zerospeech_abx_max_x_across_optional_within(tmp_path: Path) -> None:
 
 def test_zerospeech_abx_invalid_speaker_context(tmp_path: Path) -> None:
     item, feats = _build_tiny_corpus(tmp_path)
-    with pytest.raises(InvalidSpeakerOrContextError):
+    with pytest.raises(InvalidSpeakerOrContextError, match="speaker='bogus'"):
         # No overload accepts an unknown speaker mode: this checks the runtime guard behind them.
         zerospeech_abx(  # ty: ignore[no-matching-overload]
             item,
@@ -91,14 +91,23 @@ def test_zerospeech_abx_validates_subsampler_before_loading(tmp_path: Path) -> N
     """A bad ``max_size_group`` must fail before the features are read, not after.
 
     Loading a real corpus takes minutes; pointing at a directory with no features at all means the
-    only way this raises ``TypeError`` rather than ``FileNotFoundError`` is if the subsampler is
+    only way this raises ``ValueError`` rather than ``FileNotFoundError`` is if the subsampler is
     validated first.
     """
     item, _ = _build_tiny_corpus(tmp_path)
     empty = tmp_path / "no-features"
     empty.mkdir()
-    with pytest.raises(TypeError, match="sizes should be integers >= 2"):
+    with pytest.raises(ValueError, match="at least 2"):
         zerospeech_abx(item, empty, max_size_group=1, max_x_across=None, distance="euclidean")
+
+
+def test_zerospeech_abx_validates_distance_before_loading(tmp_path: Path) -> None:
+    """Same thing for the name of the distance."""
+    item, _ = _build_tiny_corpus(tmp_path)
+    empty = tmp_path / "no-features"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="Unknown distance: 'cosin'"):
+        zerospeech_abx(item, empty, max_size_group=None, distance="cosin")  # ty: ignore[invalid-argument-type]
 
 
 def test_zerospeech_abx_progress_can_be_disabled(tmp_path: Path) -> None:

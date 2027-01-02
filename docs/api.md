@@ -32,10 +32,10 @@ The `from_item*` constructors of the [`Dataset`][fastabx.Dataset] all take an it
 ### Reserved label names { #reserved-labels }
 
 Any column of `Dataset.labels` can be used as an ON, BY or ACROSS condition, with one restriction: it cannot be
-named `index`, `score`, `size`, `is_valid`, `__cell`, `__group`, `__lookup`, `__pos` or `__triplet`, and it cannot
-end with `_a`, `_b` or `_x`. Those names are used internally when building and scoring the cells. Passing such a
-column to a [`Task`][fastabx.Task] raises a `ValueError`: rename it beforehand. Columns not used as conditions are
-unaffected.
+named `index`, `len`, `header`, `description`, `score`, `size`, `is_valid`, `__cell`, `__group`, `__lookup`, `__pos`
+or `__triplet`, and it cannot end with `_a`, `_b` or `_x`. Those names are used internally when building and scoring
+the cells. Passing such a column to a [`Task`][fastabx.Task] raises a `ValueError`: rename it beforehand. Columns not
+used as conditions are unaffected.
 
 ::: fastabx.Task
     options:

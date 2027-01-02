@@ -8,6 +8,22 @@ Releases up to and including 0.8.0 predate this file and are documented at
 
 ## Unreleased
 
+### Changed
+
+- `len`, `header` and `description` are now reserved label names: using one as an ON, BY or ACROSS condition raises
+  `LabelReservedNameError`. Before, `len` could fail with an unrelated error, and the other two were missing from the
+  results.
+- `Subsampler` raises `ValueError` for a size below 2 (previously `TypeError`), `InputTypeError` for a non-integer
+  size, and accepts NumPy integers.
+- `abx_on_cell` accepts the name of a built-in alignment (`alignment="dtw"`, the default), like `Score`.
+- Unknown distance and pooling names raise a `ValueError` that lists the valid names.
+- `Dataset.from_dataframe` raises `TypeError` for an unsupported `source`.
+- `Task` raises `InputTypeError` when `by` or `across` is a single string instead of a list.
+- The `distance_name` argument and attribute of `Score`, and the `distance_name` argument of `abx_on_cell`, are renamed
+  to `distance`: they also accept a callable.
+- `Dataset`, `Batch` and `Cell` are compared by identity: `==` used to raise an error on their tensors or labels.
+- `zerospeech_abx` rejects an unknown distance before loading the features.
+
 ### Fixed
 
 - `abx_on_cell` on CUDA could differ from `Score` in the last bit, because of an inexact division.

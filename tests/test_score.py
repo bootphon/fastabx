@@ -13,9 +13,11 @@ from fastabx.score import (
     CollapseError,
     EmptyScoreError,
     IncompatibleNormalizationError,
+    format_score_levels,
     pl_weighted_mean,
     score_details,
 )
+from fastabx.verify import InvalidLevelsError
 from tests.conftest import accessor_data
 
 
@@ -154,8 +156,6 @@ def test_score_write_csv_drops_list_columns(small_score: Score, tmp_path: Path) 
 
 
 def test_score_details_with_unknown_level_raises(small_score: Score) -> None:
-    from fastabx.verify import InvalidLevelsError
-
     with pytest.raises(InvalidLevelsError):
         small_score.details(levels=["nope"])
 
@@ -226,3 +226,12 @@ def test_score_details_single_level_aggregates_correctly() -> None:
     )
     assert rows["a", "b"] == pytest.approx(0.2, abs=1e-6)
     assert rows["b", "a"] == pytest.approx(0.3, abs=1e-6)
+
+
+def test_format_score_levels_normalises_strings() -> None:
+    assert format_score_levels(["a", ("b", "c")]) == [("a",), ("b", "c")]
+
+
+def test_format_score_levels_invalid_format_raises() -> None:
+    with pytest.raises(InvalidLevelsError, match="list"):
+        format_score_levels([123])  # ty: ignore[invalid-argument-type]

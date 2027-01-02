@@ -42,10 +42,11 @@ def pooling_function(name: PoolingName) -> Callable[[torch.Tensor], torch.Tensor
         case "hamming":
             return hamming_pooling
         case _:
-            raise ValueError(name)
+            msg = f"Unknown pooling: {name!r}. Choose mean or hamming."
+            raise ValueError(msg)
 
 
-@dataclass
+@dataclass(eq=False)
 class PooledDataset(Dataset):
     """Pooled dataset."""
 

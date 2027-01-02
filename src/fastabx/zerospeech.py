@@ -8,7 +8,7 @@ from typing import Literal, overload
 import torch
 
 from fastabx.dataset import Dataset
-from fastabx.distance import DistanceName
+from fastabx.distance import DistanceName, distance_function
 from fastabx.score import Score
 from fastabx.subsample import Subsampler
 from fastabx.task import Task
@@ -18,6 +18,12 @@ __all__ = ["InvalidSpeakerOrContextError", "MissingMaxXAcrossError", "zerospeech
 
 class InvalidSpeakerOrContextError(ValueError):
     """The speaker or context conditions are not set correctly."""
+
+    def __init__(self, speaker: object, context: object) -> None:
+        super().__init__(
+            f"Invalid speaker or context mode: speaker={speaker!r}, context={context!r}. "
+            f"speaker must be 'within' or 'across', and context 'within' or 'any'."
+        )
 
 
 class MissingMaxXAcrossError(ValueError):
@@ -138,7 +144,8 @@ def zerospeech_abx(
         case ("across", "any"):
             by, across = None, ["speaker"]
         case _:
-            raise InvalidSpeakerOrContextError
+            raise InvalidSpeakerOrContextError(speaker, context)
+    distance_function(distance)  # Fail early on an unknown name.
     subsampler = Subsampler(max_size_group, max_x_across, seed)
     dataset = Dataset.from_item(
         item,

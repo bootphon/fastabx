@@ -6,9 +6,8 @@ from typing import Literal
 
 import torch
 from torch import Tensor
-from torchdtw import dtw_batch
 
-from fastabx.alignment import Alignment
+from fastabx.alignment import Alignment, AlignmentName, alignment_function
 from fastabx.cell import Cell
 from fastabx.verify import verify_no_nan_distance
 
@@ -29,17 +28,10 @@ def distance_function(distance: DistanceName | Distance) -> Distance:
             msg = "distance must be a string or a callable"
             raise TypeError(msg)
         return distance
-    match distance:
-        case "euclidean":
-            return euclidean_distance
-        case "cosine" | "angular":
-            return angular_distance
-        case "kl_symmetric":
-            return kl_symmetric_distance
-        case "identical":
-            return identical_distance
-        case _:
-            raise ValueError(distance)
+    if distance not in BUILTIN_DISTANCES:
+        msg = f"Unknown distance: {distance!r}. Choose {', '.join(BUILTIN_DISTANCES)}, or pass a callable."
+        raise ValueError(msg)
+    return BUILTIN_DISTANCES[distance]
 
 
 def kl_symmetric_distance(a1: Tensor, a2: Tensor, epsilon: float = 1e-6) -> Tensor:
@@ -97,6 +89,16 @@ def identical_distance(a1: Tensor, a2: Tensor) -> Tensor:
     return (a1.view(n1, 1, s1, 1) != a2.view(1, n2, 1, s2)).float()
 
 
+# To add a distance, add it here and to ``DistanceName``.
+BUILTIN_DISTANCES: dict[str, Distance] = {
+    "angular": angular_distance,
+    "cosine": angular_distance,  # An alias
+    "euclidean": euclidean_distance,
+    "kl_symmetric": kl_symmetric_distance,
+    "identical": identical_distance,
+}
+
+
 def distance_matrix(
     x: Tensor,
     sx: Tensor,
@@ -119,9 +121,9 @@ def distance_matrix(
 
 def abx_on_cell(
     cell: Cell,
-    distance_name: DistanceName | Distance = "angular",
+    distance: DistanceName | Distance = "angular",
     *,
-    alignment: Alignment = dtw_batch,
+    alignment: AlignmentName | Alignment = "dtw",
 ) -> torch.Tensor:
     """Compute the ABX of a ``cell`` using the given ``distance``.
 
@@ -135,17 +137,19 @@ def abx_on_cell(
         expects the features to be probability distributions.
 
     :param cell: The cell to compute the ABX on.
-    :param distance_name: The distance to use, either the name of a built-in one ("euclidean", "cosine",
+    :param distance: The distance to use, either the name of a built-in one ("euclidean", "cosine",
         "angular", "kl_symmetric", "identical") or a custom :py:class:`.Distance` callable.
         Defaults to "angular".
-    :param alignment: How to align sequences that span several frames, as an :py:class:`.Alignment` callable.
-        Defaults to ``torchdtw.dtw_batch``. Never called on the distance matrices whose lattice is ``1x1``.
+    :param alignment: How to align sequences that span several frames, either the name of a built-in alignment
+        ("dtw") or a custom :py:class:`.Alignment`, as in :py:class:`.Score`. Defaults to "dtw". Never called on the
+        distance matrices whose lattice is ``1x1``.
     """
-    distance = distance_function(distance_name)
+    frame_distance = distance_function(distance)
+    align = alignment_function(alignment)
     symmetric = cell.is_symmetric
     x, a, b = cell.x, cell.a, cell.b
-    dxa = distance_matrix(x.data, x.sizes, a.data, a.sizes, distance, alignment=alignment, symmetric=symmetric)
-    dxb = distance_matrix(x.data, x.sizes, b.data, b.sizes, distance, alignment=alignment, symmetric=False)
+    dxa = distance_matrix(x.data, x.sizes, a.data, a.sizes, frame_distance, alignment=align, symmetric=symmetric)
+    dxb = distance_matrix(x.data, x.sizes, b.data, b.sizes, frame_distance, alignment=align, symmetric=False)
     verify_no_nan_distance(dxa, dxb)
     if symmetric:
         dxa.fill_diagonal_(float("inf"))

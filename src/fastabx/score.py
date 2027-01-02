@@ -14,7 +14,7 @@ from fastabx.distance import Distance, DistanceName, distance_function
 from fastabx.group import GroupReducer, group_cells
 from fastabx.task import Task
 from fastabx.utils import display_name, hide_progress, prefetch
-from fastabx.verify import format_score_levels, verify_score_levels
+from fastabx.verify import CELL_INDEX_COLUMNS, InvalidLevelsError, verify_score_levels
 
 __all__ = ["CollapseError", "EmptyScoreError", "IncompatibleNormalizationError", "Score"]
 
@@ -67,10 +67,24 @@ class IncompatibleNormalizationError(Exception):
         )
 
 
+def format_score_levels(levels: Sequence[tuple[str, ...] | str]) -> list[tuple[str, ...]]:
+    """Put all the levels in tuples."""
+    formatted: list[tuple[str, ...]] = []
+    for level in levels:
+        if isinstance(level, str):
+            formatted.append((level,))
+        elif isinstance(level, tuple) and all(isinstance(x, str) for x in level):
+            formatted.append(level)
+        else:
+            msg = "'levels' should be list[tuple[str, ...] | str]"
+            raise InvalidLevelsError(msg)
+    return formatted
+
+
 def score_details(cells: pl.DataFrame, *, levels: Sequence[tuple[str, ...] | str] | None) -> pl.DataFrame:
     """Collapse the scored cells and return the final scores and sizes for each (A, B) pairs."""
     if levels is None:
-        conditions = [c for c in cells.columns if c not in {"index_a", "index_b", "index_x", "score", "size"}]
+        conditions = [c for c in cells.columns if c not in {*CELL_INDEX_COLUMNS, "score", "size"}]
         if len(conditions) != 2:
             raise CollapseError(are_set=False, conditions=conditions)
         levels = []
@@ -106,7 +120,7 @@ def score_task(
 
 
 class Score:
-    """Compute the score of a :py:class:`.Task` using a given distance specified by ``distance_name``.
+    """Compute the score of a :py:class:`.Task` using a given ``distance``.
 
     All the scores reported by this class are ABX error rates (1 - discriminability).
     Lower is better, and chance level is 0.5.
@@ -124,7 +138,7 @@ class Score:
         If you need the original features back, keep a separate, un-normalized ``Dataset``.
 
     :param task: The :py:class:`.Task` to score.
-    :param distance_name: The distance to use, either the name of a built-in one ("euclidean", "cosine",
+    :param distance: The distance to use, either the name of a built-in one ("euclidean", "cosine",
         "angular", "kl_symmetric", "identical") or a custom :py:class:`.Distance` callable.
     :param alignment: How to reduce the frame-level cost lattice to one distance per pair of sequences,
         either the name of a built-in alignment ("dtw") or a custom :py:class:`.Alignment`.
@@ -136,21 +150,21 @@ class Score:
     def __init__(
         self,
         task: Task,
-        distance_name: DistanceName | Distance,
+        distance: DistanceName | Distance,
         *,
         alignment: AlignmentName | Alignment = "dtw",
         constraints: Constraints | None = None,
         progress: bool = True,
     ) -> None:
-        self.distance_name = distance_name
+        self.distance = distance
         self.alignment = alignment
-        distance = distance_function(distance_name)
+        frame_distance = distance_function(distance)
         align = alignment_function(alignment)
-        if isinstance(distance_name, str) and distance_name in {"cosine", "angular"}:
+        if isinstance(distance, str) and distance in {"cosine", "angular"}:
             task.dataset.normalize_()
         elif task.dataset.accessor.is_normalized:
-            raise IncompatibleNormalizationError(display_name(distance_name))
-        scores, sizes = score_task(task, distance, alignment=align, constraints=constraints, progress=progress)
+            raise IncompatibleNormalizationError(display_name(distance))
+        scores, sizes = score_task(task, frame_distance, alignment=align, constraints=constraints, progress=progress)
         self._cells = task.cells.select(cs.exclude("description", "header")).with_columns(
             score=pl.Series(scores, dtype=pl.Float64), size=pl.Series(sizes, dtype=pl.Int64)
         )
@@ -164,7 +178,7 @@ class Score:
         return self._cells
 
     def __repr__(self) -> str:
-        distance, align = display_name(self.distance_name), display_name(self.alignment)
+        distance, align = display_name(self.distance), display_name(self.alignment)
         return f"Score({len(self.cells)} cells, {distance} distance, {align} alignment)"
 
     def write_csv(self, file: str | Path) -> None:
@@ -175,8 +189,7 @@ class Score:
 
         :param file: Path to the output CSV file.
         """
-        nested = [name for name, dtype in self.cells.schema.items() if dtype == pl.List]
-        (self.cells.select(cs.exclude(nested)) if nested else self.cells).write_csv(file)
+        self.cells.select(cs.exclude(pl.List)).write_csv(file)
 
     def details(self, *, levels: Sequence[tuple[str, ...] | str] | None = None) -> pl.DataFrame:
         """Collapse the scored cells and return the final ABX error rates and sizes for each (A, B) pairs.

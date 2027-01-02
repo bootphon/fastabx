@@ -318,7 +318,7 @@ def load_data_from_item_with_times[T](
     return all_indices, torch.cat(data, dim=0)
 
 
-@dataclass
+@dataclass(eq=False)
 class Dataset:
     """Simple interface to a dataset.
 
@@ -554,7 +554,7 @@ class Dataset:
             df = pl.from_dicts(source)
         else:
             msg = "Type of given `source` in Dataset.from_dataframe is not valid"
-            raise ValueError(msg)
+            raise TypeError(msg)
         labels = df.select(cs.exclude(feature_columns))
         indices = {i: (i, i + 1) for i in range(len(labels))}
         features = df.select(feature_columns)

@@ -16,7 +16,7 @@ __all__ = ["Accessor", "Batch", "InMemoryAccessor"]
 type ArrayLike = npt.ArrayLike  # Better rendering in docs
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Batch:
     """Batch of padded data."""
 

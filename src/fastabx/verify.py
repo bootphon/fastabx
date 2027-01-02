@@ -1,7 +1,5 @@
 """Safety checks for the public API."""
 
-import enum
-from collections.abc import Sequence
 from itertools import chain
 from numbers import Integral
 
@@ -80,10 +78,26 @@ def verify_no_nan_distance(*distances: Tensor) -> None:
         raise NaNDistanceError
 
 
+# Columns that every cells DataFrame has, besides the conditions of the task.
+CELL_INDEX_COLUMNS = ("index_a", "index_b", "index_x")
+
 NDIM = 3
 MIN_A_LEN = 2  # Minimum length of A in the ABX task.
 INVALID_COLUMN_SUFFIX = ("_a", "_b", "_x")
-INVALID_COLUMN_NAMES = {"index", "score", "size", "is_valid", "__cell", "__group", "__lookup", "__pos", "__triplet"}
+INVALID_COLUMN_NAMES = {
+    "description",
+    "header",
+    "index",
+    "is_valid",
+    "len",
+    "score",
+    "size",
+    "__cell",
+    "__group",
+    "__lookup",
+    "__pos",
+    "__triplet",
+}
 
 
 class LabelReservedNameError(ValueError):
@@ -142,24 +156,25 @@ class NonContiguousIndicesError(ValueError):
         )
 
 
+def are_integral(types: set[type]) -> bool:
+    """Whether all those types are integers. Booleans are not, although they are a subclass of ``int``."""
+    return all(issubclass(t, Integral) and t is not bool for t in types)
+
+
 def verify_empty_datapoints(indices: dict[int, tuple[int, int]]) -> None:
     """Check that there is at least one datapoint, that the indices cover every row exactly once, and none is empty."""
     if not indices:
         raise EmptyDatasetError
-    if any(not isinstance(index, Integral) or isinstance(index, bool) for index in indices):
+    if not are_integral({type(index) for index in indices}):
         msg = "Accessor indices must be integer row numbers."
         raise InvalidDatasetError(msg)
     lowest, highest = min(indices), max(indices)
     if lowest != 0 or highest != len(indices) - 1:
         raise NonContiguousIndicesError(len(indices), lowest, highest)
-    empty = []
-    for key, (start, end) in indices.items():
-        if any(not isinstance(bound, Integral) or isinstance(bound, bool) for bound in (start, end)):
-            msg = "Accessor slice boundaries must be integers."
-            raise InvalidFeaturesError(msg)
-        if end <= start:
-            empty.append(str(key))
-    if empty:
+    if not are_integral({type(bound) for frontiers in indices.values() for bound in frontiers}):
+        msg = "Accessor slice boundaries must be integers."
+        raise InvalidFeaturesError(msg)
+    if empty := [str(key) for key, (start, end) in indices.items() if end <= start]:
         raise EmptyDataPointsError(empty)
 
 
@@ -239,7 +254,7 @@ def verify_task_is_not_empty(num_cells: int, on: str, by: list[str], across: lis
         raise EmptyTaskError(on, by, across)
 
 
-REQUIRED_PRECOMPUTED_CELL_COLUMNS = ("header", "description", "index_a", "index_b", "index_x")
+REQUIRED_PRECOMPUTED_CELL_COLUMNS = ("header", "description", *CELL_INDEX_COLUMNS)
 
 
 class PrecomputedCellsError(ValueError):
@@ -262,7 +277,7 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
     if cells.is_empty():
         msg = "Precomputed cells are empty: a task needs at least one cell to be scored."
         raise PrecomputedCellsError(msg)
-    for col in ("index_a", "index_b", "index_x"):
+    for col in CELL_INDEX_COLUMNS:
         dtype = cells.schema[col]
         if not (isinstance(dtype, pl.List) and dtype.inner.is_integer()):
             msg = f"Column {col!r} must be a list of integers, got {dtype}"
@@ -272,12 +287,7 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
         ).item():
             msg = f"Column {col!r} must not contain null lists or null indices"
             raise PrecomputedCellsError(msg)
-    empty = cells.select(
-        (pl.col("index_a").list.len() == 0).any().alias("a"),
-        (pl.col("index_b").list.len() == 0).any().alias("b"),
-        (pl.col("index_x").list.len() == 0).any().alias("x"),
-    ).row(0, named=True)
-    empty_cols = [f"index_{k}" for k, v in empty.items() if v]
+    empty_cols = [col for col in CELL_INDEX_COLUMNS if (cells[col].list.len() == 0).any()]
     if empty_cols:
         msg = f"Precomputed cells contain empty index lists in column(s): {empty_cols}"
         raise PrecomputedCellsError(msg)
@@ -291,101 +301,54 @@ def verify_precomputed_cells(cells: pl.DataFrame, num_items: int, *, is_symmetri
                 f"the diagonal, so a cell with a single A has no triplet left to score)"
             )
             raise PrecomputedCellsError(msg)
-    bounds = cells.select(
-        pl.col("index_a").list.min().min().alias("lo_a"),
-        pl.col("index_a").list.max().max().alias("hi_a"),
-        pl.col("index_b").list.min().min().alias("lo_b"),
-        pl.col("index_b").list.max().max().alias("hi_b"),
-        pl.col("index_x").list.min().min().alias("lo_x"),
-        pl.col("index_x").list.max().max().alias("hi_x"),
-    ).row(0, named=True)
-    lows = [v for v in (bounds["lo_a"], bounds["lo_b"], bounds["lo_x"]) if v is not None]
-    highs = [v for v in (bounds["hi_a"], bounds["hi_b"], bounds["hi_x"]) if v is not None]
-    if lows and min(lows) < 0:
-        msg = f"Precomputed cells contain negative indices (min={min(lows)})"
+    # Every list holds at least one index and no null, so the bounds are always defined.
+    lowest = min(cells.select(pl.col(col).list.min().min()).item() for col in CELL_INDEX_COLUMNS)
+    highest = max(cells.select(pl.col(col).list.max().max()).item() for col in CELL_INDEX_COLUMNS)
+    if lowest < 0:
+        msg = f"Precomputed cells contain negative indices (min={lowest})"
         raise PrecomputedCellsError(msg)
-    if highs and max(highs) >= num_items:
-        msg = f"Precomputed cells reference index {max(highs)} but the dataset only has {num_items} items"
+    if highest >= num_items:
+        msg = f"Precomputed cells reference index {highest} but the dataset only has {num_items} items"
         raise PrecomputedCellsError(msg)
 
 
-def verify_subsampler_params(*sizes: int | None, seed: int) -> None:
-    """All sizes must be integers greater than or equal to 2."""
-    if not all(isinstance(s, int) and s > 1 for s in sizes if s is not None):
-        msg = "sizes should be integers >= 2"
-        raise TypeError(msg)
-    if not isinstance(seed, int):
+def is_integer(value: object) -> bool:
+    """Whether ``value`` is an integer, Python or NumPy, but not a boolean."""
+    return are_integral({type(value)})
+
+
+def verify_subsampler_params(*sizes: int, seed: int) -> None:
+    """Sizes must be integers of at least ``MIN_A_LEN``, and the seed an integer."""
+    for size in sizes:
+        if not is_integer(size):
+            raise InputTypeError(int, type(size))
+        if size < MIN_A_LEN:
+            msg = f"Subsampling sizes must be at least {MIN_A_LEN} (a cell needs two items to compare), not {size}"
+            raise ValueError(msg)
+    if not is_integer(seed):
         raise InputTypeError(int, type(seed))
-
-
-class CellErrorType(enum.Enum):
-    """All types of errors coming from a ``Cell``."""
-
-    NDIM = enum.auto()
-    FEATURE_DIM = enum.auto()
-    SIZE = enum.auto()
 
 
 class InvalidCellError(ValueError):
     """The cell is not built correctly."""
-
-    def __init__(self, error_type: CellErrorType) -> None:
-        msg = None
-        match error_type:
-            case CellErrorType.NDIM:
-                msg = "A, B, and X should be tensors with 3 dimensions"
-            case CellErrorType.FEATURE_DIM:
-                msg = "A, B, and X should have the same feature dimension"
-            case CellErrorType.SIZE:
-                msg = "Invalid size specification"
-        super().__init__(msg)
 
 
 def verify_cell(a_sa: tuple[Tensor, Tensor], b_sb: tuple[Tensor, Tensor], x_sx: tuple[Tensor, Tensor]) -> None:
     """Assert the integrity of a cell."""
     (a, sa), (b, sb), (x, sx) = a_sa, b_sb, x_sx
     if not a.ndim == b.ndim == x.ndim == NDIM:
-        raise InvalidCellError(CellErrorType.NDIM)
+        msg = "A, B, and X should be tensors with 3 dimensions"
+        raise InvalidCellError(msg)
     if not a.size(2) == b.size(2) == x.size(2):
-        raise InvalidCellError(CellErrorType.FEATURE_DIM)
+        msg = "A, B, and X should have the same feature dimension"
+        raise InvalidCellError(msg)
     if not (a.size(0) == sa.size(0) and b.size(0) == sb.size(0) and x.size(0) == sx.size(0)):
-        raise InvalidCellError(CellErrorType.SIZE)
-
-
-class LevelsErrorType(enum.Enum):
-    """All types of errors coming that can arise from 'levels'."""
-
-    FORMAT = enum.auto()
-    DUPLICATES = enum.auto()
-    COLUMNS = enum.auto()
+        msg = "Invalid size specification"
+        raise InvalidCellError(msg)
 
 
 class InvalidLevelsError(ValueError):
     """Levels are not well formatted."""
-
-    def __init__(self, error_type: LevelsErrorType) -> None:
-        msg = None
-        match error_type:
-            case LevelsErrorType.FORMAT:
-                msg = "'levels' should be list[tuple[str, ...] | str]"
-            case LevelsErrorType.DUPLICATES:
-                msg = "levels should not contain duplicates"
-            case LevelsErrorType.COLUMNS:
-                msg = "levels should be columns of the DataFrame"
-        super().__init__(msg)
-
-
-def format_score_levels(levels: Sequence[tuple[str, ...] | str]) -> list[tuple[str, ...]]:
-    """Put all the levels in tuples."""
-    formatted: list[tuple[str, ...]] = []
-    for level in levels:
-        if isinstance(level, str):
-            formatted.append((level,))
-        elif isinstance(level, tuple) and all(isinstance(x, str) for x in level):
-            formatted.append(level)
-        else:
-            raise InvalidLevelsError(LevelsErrorType.FORMAT)
-    return formatted
 
 
 def verify_score_levels(columns: list[str], levels: list[tuple[str, ...]]) -> None:
@@ -393,6 +356,8 @@ def verify_score_levels(columns: list[str], levels: list[tuple[str, ...]]) -> No
     all_levels = list(chain.from_iterable(levels))
     unique_levels = set(all_levels)
     if len(all_levels) != len(unique_levels):
-        raise InvalidLevelsError(LevelsErrorType.DUPLICATES)
+        msg = "levels should not contain duplicates"
+        raise InvalidLevelsError(msg)
     if not unique_levels.issubset(set(columns)):
-        raise InvalidLevelsError(LevelsErrorType.COLUMNS)
+        msg = "levels should be columns of the DataFrame"
+        raise InvalidLevelsError(msg)

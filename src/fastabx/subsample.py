@@ -66,7 +66,7 @@ class Subsampler:
     """
 
     def __init__(self, max_size_group: int | None, max_x_across: int | None, seed: int = 0) -> None:
-        verify_subsampler_params(max_size_group, max_x_across, seed=seed)
+        verify_subsampler_params(*[size for size in (max_size_group, max_x_across) if size is not None], seed=seed)
         self.max_size_group = max_size_group
         self.max_x_across = max_x_across
         self.seed = seed

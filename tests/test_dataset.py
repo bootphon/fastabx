@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 import torch
 
-from fastabx import Dataset
+from fastabx import Dataset, Task, pool_dataset
 from fastabx.accessor import Batch, InMemoryAccessor, normalize_with_singularity
 from fastabx.dataset import NonFiniteError
 from tests.conftest import accessor_data
@@ -57,7 +57,7 @@ def test_from_dataframe_pandas_basic() -> None:
 
 
 def test_from_dataframe_invalid_source_raises() -> None:
-    with pytest.raises(ValueError, match="not valid"):
+    with pytest.raises(TypeError, match="not valid"):
         Dataset.from_dataframe(42, feature_columns=["x0"])  # ty: ignore[invalid-argument-type]
 
 
@@ -264,3 +264,17 @@ def test_tabular_non_finite_features_rejected(value: float, constructor: str) ->
     else:
         with pytest.raises(NonFiniteError, match="tabular input"):
             Dataset.from_dataframe({"feature": [0.0, value], "phone": ["a", "b"]}, "feature", dtype=torch.float32)
+
+
+def test_datasets_batches_and_cells_are_compared_by_identity(seq_dataset: Dataset) -> None:
+    """Comparing their tensors or labels field by field would raise an error."""
+    task = Task(seq_dataset, on="phone")
+    for first, second in (
+        (seq_dataset, Dataset(seq_dataset.labels, seq_dataset.accessor)),
+        (seq_dataset.accessor.batched([0, 1]), seq_dataset.accessor.batched([0, 1])),
+        (task[0], task[0]),
+        (pool_dataset(seq_dataset, "mean"), pool_dataset(seq_dataset, "mean")),
+    ):
+        assert first == first  # ruff: ignore[comparison-with-itself]
+        assert first != second
+        assert len({first, second}) == 2

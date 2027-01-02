@@ -1,13 +1,17 @@
 """Tests for ``fastabx.verify``, and for the exceptions of the public API."""
 
+import re
+from pathlib import Path
+
 import polars as pl
 import pytest
 import torch
 
+from fastabx import Dataset, Task
 from fastabx.accessor import InMemoryAccessor
 from fastabx.verify import (
+    INVALID_COLUMN_NAMES,
     NDIM,
-    CellErrorType,
     DuplicateConditionsError,
     EmptyDataPointsError,
     EmptyDatasetError,
@@ -16,11 +20,9 @@ from fastabx.verify import (
     InvalidLevelsError,
     LabelReservedNameError,
     LabelSuffixError,
-    LevelsErrorType,
     NonContiguousIndicesError,
     PrecomputedCellsError,
     UnknownConditionError,
-    format_score_levels,
     verify_cell,
     verify_conditions_exist,
     verify_dataset_labels,
@@ -41,10 +43,25 @@ def test_verify_task_conditions_non_string_raises() -> None:
         verify_task_conditions([1, "a"])  # ty: ignore[invalid-argument-type]
 
 
-def test_verify_dataset_labels_reserved_name() -> None:
-    df = pl.DataFrame({"index": [0]})
-    with pytest.raises(LabelReservedNameError):
-        verify_dataset_labels(df)
+@pytest.mark.parametrize("name", sorted(INVALID_COLUMN_NAMES))
+def test_verify_dataset_labels_reserved_name(name: str) -> None:
+    with pytest.raises(LabelReservedNameError, match=name):
+        verify_dataset_labels(pl.DataFrame({name: [0]}))
+
+
+def test_reserved_names_are_the_documented_ones() -> None:
+    api = (Path(__file__).parents[1] / "docs" / "api.md").read_text(encoding="utf-8")
+    section = api.split("{ #reserved-labels }")[1].split("and it cannot end with")[0].split("named ")[1]
+    assert set(re.findall(r"`(\w+)`", section)) == INVALID_COLUMN_NAMES
+
+
+@pytest.mark.parametrize("name", ["len", "header", "description"])
+def test_names_of_the_columns_of_the_cells_are_reserved(tiny_dataset: Dataset, name: str) -> None:
+    """They would collide with the columns that ``Task`` adds, but only when they are used as conditions."""
+    dataset = Dataset(tiny_dataset.labels.rename({"context": name}), tiny_dataset.accessor)
+    with pytest.raises(LabelReservedNameError, match=name):
+        Task(dataset, on="phone", by=[name])
+    assert len(Task(dataset, on="phone", by=["speaker"])) > 0
 
 
 def test_verify_dataset_labels_invalid_suffix() -> None:
@@ -91,15 +108,6 @@ def test_non_contiguous_indices_rejected_by_accessor() -> None:
     """A gap must raise rather than silently make the missing rows read as empty."""
     with pytest.raises(NonContiguousIndicesError):
         InMemoryAccessor({0: (0, 1), 2: (1, 2)}, torch.zeros(2, 3), torch.device("cpu"))
-
-
-def test_format_score_levels_normalises_strings() -> None:
-    assert format_score_levels(["a", ("b", "c")]) == [("a",), ("b", "c")]
-
-
-def test_format_score_levels_invalid_format_raises() -> None:
-    with pytest.raises(InvalidLevelsError, match="list"):
-        format_score_levels([123])  # ty: ignore[invalid-argument-type]
 
 
 def test_verify_score_levels_duplicates() -> None:
@@ -219,30 +227,6 @@ def test_verify_cell_size() -> None:
     s = torch.tensor([1, 1])
     with pytest.raises(InvalidCellError, match="size"):
         verify_cell((a, bad_sizes), (a, s), (a, s))
-
-
-def test_invalid_cell_error_unknown_value_has_no_message() -> None:
-    """Covers the no-case-matched exit of the ``match`` in ``InvalidCellError.__init__``.
-
-    Not reachable via ``verify_cell`` (which only ever passes valid enum values), but the
-    fall-through is in the source, so exercise it directly to keep branch coverage honest.
-    """
-    err = InvalidCellError(None)  # ty: ignore[invalid-argument-type]
-    assert str(err) == "None"  # ValueError(None) stringifies as 'None'
-
-
-def test_invalid_levels_error_unknown_value_has_no_message() -> None:
-    """Same no-case-matched fall-through, for ``InvalidLevelsError``."""
-    err = InvalidLevelsError(None)  # ty: ignore[invalid-argument-type]
-    assert str(err) == "None"
-
-
-def test_cell_error_type_enum_complete() -> None:
-    assert {e.name for e in CellErrorType} == {"NDIM", "FEATURE_DIM", "SIZE"}
-
-
-def test_levels_error_type_enum_complete() -> None:
-    assert {e.name for e in LevelsErrorType} == {"FORMAT", "DUPLICATES", "COLUMNS"}
 
 
 def test_ndim_constant() -> None:

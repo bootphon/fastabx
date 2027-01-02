@@ -5,6 +5,7 @@ import importlib.metadata
 from argparse import ArgumentDefaultsHelpFormatter
 
 from fastabx.dataset import decimal_frequency
+from fastabx.distance import BUILTIN_DISTANCES
 from fastabx.utils import print_fastabx_output
 from fastabx.verify import MIN_A_LEN
 from fastabx.zerospeech import zerospeech_abx
@@ -59,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--context", choices=["within", "any"], default="within", help="Context mode")
     parser.add_argument(
         "--distance",
-        choices=["angular", "euclidean", "kl_symmetric", "identical"],
+        choices=[name for name in BUILTIN_DISTANCES if name != "cosine"],
         default="angular",
         help="Distance",
     )

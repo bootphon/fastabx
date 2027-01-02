@@ -75,12 +75,24 @@ def test_subsampler_disabled_passes_through() -> None:
 
 
 def test_subsampler_rejects_invalid_sizes() -> None:
-    with pytest.raises(TypeError):
-        Subsampler(max_size_group=1, max_x_across=None)  # must be > 1
-    with pytest.raises(TypeError):
-        Subsampler(max_size_group="oops", max_x_across=None)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="at least 2"):
+        Subsampler(max_size_group=1, max_x_across=None)
+    with pytest.raises(ValueError, match="at least 2"):
+        Subsampler(max_size_group=10, max_x_across=0)
+    for size in ("oops", 2.5, True):
+        with pytest.raises(InputTypeError):
+            Subsampler(max_size_group=size, max_x_across=None)  # ty: ignore[invalid-argument-type]
     with pytest.raises(InputTypeError):
         Subsampler(max_size_group=10, max_x_across=5, seed=0.5)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(InputTypeError):
+        Subsampler(max_size_group=None, max_x_across=None, seed=0.5)  # ty: ignore[invalid-argument-type]
+
+
+def test_subsampler_accepts_numpy_integers() -> None:
+    df = _cells_frame()
+    expected = Subsampler(2, None, seed=3)(df, with_across=False).collect()
+    subsampler = Subsampler(np.int64(2), None, seed=np.int32(3))  # ty: ignore[invalid-argument-type]
+    assert subsampler(df, with_across=False).collect().equals(expected)
 
 
 def test_constraints_all_different_builds_expressions() -> None:
